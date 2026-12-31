@@ -105,5 +105,7 @@ cd functions && npm install && npm test
 ```
 
 The tests in `functions/test/` run the rules and the parcel, settlement,
-withdrawal and tracking functions against the Firestore emulator. `setUserRole`,
-`approveUser`, the composite indexes and a real deployment are untested.
+withdrawal and tracking functions against the Firestore emulator. They do not
+cover `setUserRole` or `approveUser`, which were checked by hand through the
+admin panel. The composite indexes and a real deployment are untested: the
+emulator does not enforce indexes.
