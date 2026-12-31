@@ -39,7 +39,7 @@ appears wherever a parcel does.
 **Added after the first review:**
 
 - **Delivery banner.** Home and login open with a moving scene: someone cycles a
-  URI parcel past a river, a bridge and a village. It is drawn in code, so it
+  URI parcel along a village path, past a famous place of each division. It is drawn in code, so it
   adds no picture files, and it stays still for people who ask their phone for
   less motion.
 - **Travel pass profile.** The account page shows a pass with the person's

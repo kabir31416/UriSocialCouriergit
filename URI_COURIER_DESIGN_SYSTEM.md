@@ -7,12 +7,13 @@ For the mobile app in `uri-courier-mobile`. The code is the source of truth:
 
 ## 1. Principles
 
-1. **One thing stands out on each page.** Either a deep status card, a feature
-   card with soft light, or an illustration. Everything else is quiet.
+1. **One thing stands out on each page.** Either a card with soft light in
+   its corners or an illustration. Everything else is quiet.
 2. **White cards on a pale page.** Cards have no border and almost no shadow.
    Never put a card inside a card. Use a divider.
-3. **Teal means "you can press this".** Marigold marks the parcel itself, the
-   end of a route and unread counts. It is not used for buttons.
+3. **Teal means "you can press this".** Coral marks the end of a
+   route, blue means waiting, and red shows unread counts. None of them is used
+   for buttons. There is no gold in the app.
 4. **Status is always colour and words together.**
 5. **Bangla first.** Line heights leave room for vowel signs, and every text
    may wrap.
@@ -23,37 +24,38 @@ For the mobile app in `uri-courier-mobile`. The code is the source of truth:
 | --- | --- | --- | --- |
 | Primary | `primary` | `#086471` | Main buttons, links, selected items (URI teal) |
 | Secondary | `secondary` | `#009797` | Progress that is done |
-| Accent | `accent` | `#F5A524` | The parcel, route end, unread counts |
-| Highlight | `cyan` | `#26C6DB` | Progress on deep cards, details in illustrations |
+| Accent | `accent` | `#F0674C` | End of a route, details in illustrations |
 | Main background | `page` | `#F5F7F7` | Every page |
 | Secondary background | `sunken` | `#EAEFEF` | Empty tracks, quiet labels |
 | Surface and card | `surface` | `#FFFFFF` | Cards, sheets, bars, fields |
 | Soft teal | `tint` | `#E4F2F3` | Icon tiles, secondary buttons |
-| Deep | `deep` | `#0B3039` | Status card, selected tab in a switch, messages |
+| Deep | `deep` | `#0B3039` | Short messages that float over a page |
 | Behind a sheet | `scrim` | `rgba(11,33,39,.55)` | |
 | Primary text | `ink` | `#0F2429` | |
-| Secondary and muted text | `muted` | `#566A6F` | Helper text, labels, captions |
-| Text on teal or deep | `onPrimary`, `onDeepMuted` | `#FFFFFF`, `#B4CDD1` | |
+| Secondary and muted text | `muted` | `#50636A` | Helper text, labels, captions |
+| Text on teal, red or deep | `onPrimary` | `#FFFFFF` | |
 | Divider | `line` | `#E3EAEA` | |
 | Field border | `field` | `#CBD6D7` | Fields and outline buttons |
 | Small shapes | `control` | `#7C9196` | Radio circles, steps not reached |
 | Disabled | `disabled`, `onDisabled` | `#DFE6E7`, `#526469` | |
-| Destructive and field errors | `danger` | `#C4302B` | |
+| Destructive, field errors, unread counts | `danger` | `#C4302B` | |
 
 Status colours (`tones`), each with text, background and dot:
 
 | Meaning | Name | Text | Background | Dot |
 | --- | --- | --- | --- | --- |
 | Success | `done` | `#1F7440` | `#E2F4E8` | `#2FA560` |
-| Warning, waiting | `waiting` | `#875100` | `#FFF2DA` | `#F5A524` |
+| Waiting, take care | `waiting` | `#2457A6` | `#E8F0FC` | `#3F7FDB` |
 | Error | `problem` | `#B92B26` | `#FDE8E6` | `#E0483F` |
 | Information, moving | `moving` | `#086471` | `#E4F2F3` | `#009797` |
 
-`glow` holds four soft lights (mint, sky, peach, teal) for the corners of the
-wallet card, invitations and the status card. Do not use them elsewhere.
+`glow` holds five soft lights for the corners of the wallet card, invitations and
+the status card. On the status card they follow the status: mint and sky while
+moving, sky and lilac while waiting, green when done, rose when there is a
+problem. Do not use them elsewhere.
 
-Every text and background pair above has a contrast of at least 4.5:1. The
-lowest is disabled text at 4.9:1.
+Text has a contrast of at least 4.5:1 on its background, also in the corners of a
+lit card.
 
 ## 3. Typography
 
@@ -113,9 +115,23 @@ content, and 12 between cards in a list.
 - **Illustrations:** `<Art name="…" />` with seven isometric drawings: parcel,
   track, bus, trip, wallet, hub, identity. Drawn in code, so they stay sharp and
   need no image files. Use them for services and empty states, not in lists.
-- **Scenes:** `DeliveryScene` is the moving banner on Home and login.
-  `WaitingScene` is the still one on the profile page, with a person holding a
-  parcel. Both share one landscape.
+- **Scenes:** `DeliveryScene` is the moving banner on Home and login. A cyclist
+  follows a winding village path past one famous place of each division (see
+  below). One round takes 84 seconds. `WaitingScene` is the still one on the
+  profile page: a village, and a person holding a parcel.
+- **New drawings for the scenes** go in `village.tsx` (houses, trees, animals,
+  boats) and `landmarks.tsx` (famous places). They share one set of paints.
+
+| Division | Place |
+| --- | --- |
+| Dhaka | Ahsan Manzil |
+| Mymensingh | Clay hills and blue lake of Birishiri |
+| Sylhet | Tea garden |
+| Chattogram | Cox's Bazar beach with a moon boat |
+| Barishal | Floating guava market |
+| Khulna | Sixty Dome Mosque |
+| Rajshahi | Buddhist monastery of Paharpur |
+| Rangpur | Kantajew Temple |
 
 ## 6. Buttons
 
@@ -144,7 +160,8 @@ second press. `disabled` turns grey.
 | `promo.tsx`, `kyc.tsx` | Invitation card, identity check card |
 | `step-head.tsx` | Progress for forms with several steps |
 | `toast.tsx` | Short message after an action, good or bad |
-| `art.tsx`, `glow.tsx`, `delivery-scene.tsx` | Illustrations, corner light, banners |
+| `art.tsx`, `glow.tsx` | Service pictures, corner light |
+| `delivery-scene.tsx`, `landmarks.tsx`, `village.tsx` | Banners and everything drawn in them |
 
 **Field states:** normal, focused (teal border and soft ring), correct (green
 tick), error (red border, icon and message). The label is always above the field.
