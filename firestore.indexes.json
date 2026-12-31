@@ -1,0 +1,53 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "Parcels",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "timestamp", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "Parcels",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "parcelCat", "order": "ASCENDING" },
+        { "fieldPath": "timestamp", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "Parcels",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "riderId", "order": "ASCENDING" },
+        { "fieldPath": "timestamp", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "WithdrawRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "wruserId", "order": "ASCENDING" },
+        { "fieldPath": "timestamp", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "pointId", "order": "ASCENDING" },
+        { "fieldPath": "role", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "Routes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "startDistrict", "order": "ASCENDING" },
+        { "fieldPath": "endDistrict", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}
