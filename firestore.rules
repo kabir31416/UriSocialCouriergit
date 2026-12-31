@@ -1,293 +1,142 @@
 rules_version = '2';
 
-// ─────────────────────────────────────────────────────────────────────────
-// URI Courier — Firestore Security Rules
+// WARNING: not compatible with the legacy Android app in app/. See
+// docs/PHASE1_FOUNDATION.md before deploying to a project it still uses.
 //
-// Fixes the Critical/High findings from URI_COURIER_DATA_STRUCTURE.md
-// (Section 21, "Security Review"):
-//   - No role/permission enforcement existed anywhere (any signed-in user
-//     could reach hub/admin operations). This file introduces a real role
-//     model using Firebase Auth custom claims: "admin" | "branch_manager"
-//     | "rider" | (absent => plain customer).
-//   - Financial fields (users.balance, Parcels.isCodPaid, WithdrawRequests
-//     settlement) were trusted from the client. Those fields are now
-//     DENIED for direct client writes — they may only be changed by the
-//     Cloud Functions in functions/index.js (setUserRole, requestWithdrawal,
-//     decideWithdrawal, confirmDeliveryAndSettle), which run with Admin
-//     SDK privileges and bypass these rules, inside a transaction.
-//   - Any signed-in user could read any parcel's full sender/receiver PII
-//     by guessing/scanning a parcelId. Direct document reads are now
-//     scoped to the owner, the assigned rider, or staff; public tracking
-//     must go through the getParcelTrackingPublic callable function,
-//     which returns a redacted view (status + timeline only).
-//   - TrackingHistory entries are enforced as append-only (create allowed,
-//     update/delete denied) — matches the "append-only" behavior already
-//     observed in the legacy app, now actually guaranteed server-side.
-//
-// Roles (custom claims, set only via the setUserRole Cloud Function):
-//   admin           — full access; manages roles, reference data, approvals
-//   branch_manager  — processes parcels/riders/COD for their hub
-//   rider           — no extra Firestore privilege beyond "customer" today;
-//                      kept as a claim for future per-role UI/rules, since
-//                      in this business model any customer can also act as
-//                      an H2H traveler/rider
-//   (none)          — plain customer / default for every new signup
-// ─────────────────────────────────────────────────────────────────────────
-
-function isSignedIn() {
-  return request.auth != null;
-}
-
-function uid() {
-  return request.auth.uid;
-}
-
-function role() {
-  return isSignedIn() ? request.auth.token.role : null;
-}
-
-function isAdmin() {
-  return role() == 'admin';
-}
-
-function isBranchManager() {
-  return role() == 'branch_manager';
-}
-
-// "Staff" = anyone allowed to run hub/admin operations.
-function isStaff() {
-  return isAdmin() || isBranchManager();
-}
-
-function isOwner(userId) {
-  return isSignedIn() && uid() == userId;
-}
-
-// Fields a plain customer is allowed to change on their own user document.
-// balance / status / isAdmin / role / NID / verification fields are
-// intentionally excluded — those require staff or a Cloud Function.
-function onlyProfileFieldsChanged() {
-  let allowed = ['name', 'phone', 'email', 'dob', 'address',
-                 'fcmToken', 'playerId', 'photoUrl'];
-  return request.resource.data.diff(resource.data).affectedKeys()
-           .hasOnly(allowed);
-}
-
+// Rules cannot hide individual fields, so documents holding names, phones or
+// addresses are readable only by the people involved and staff. Everyone else
+// goes through callables in functions/index.js that return redacted views.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ---------------------------------------------------------------
-    // users/{userId}
-    // ---------------------------------------------------------------
-    match /users/{userId} {
-      allow get: if isOwner(userId) || isStaff();
-      // Staff may list/query users (e.g. pending-approval queue, rider
-      // directory by pointId) — customers may only ever fetch their own doc.
-      allow list: if isStaff();
+    // Anonymous sessions exist only so website visitors can call
+    // getParcelTrackingPublic; they get no direct database access.
+    function isMember() {
+      return request.auth != null
+             && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function uid() { return request.auth.uid; }
+    function role() { return request.auth.token.get('role', ''); }
+    function isAdmin() { return isMember() && role() == 'admin'; }
+    function isStaff() { return isMember() && role() in ['admin', 'branch_manager']; }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
 
-      allow create: if isOwner(userId)
+    match /users/{userId} {
+      allow get: if isStaff() || (isMember() && uid() == userId);
+      allow list: if isStaff();
+      allow create: if isMember() && uid() == userId
+                    && request.resource.data.keys().hasOnly(
+                         ['userId', 'name', 'dob', 'nid', 'phone', 'email',
+                          'balance', 'status', 'isAdmin', 'fcmToken'])
                     && request.resource.data.balance == 0
                     && request.resource.data.status == 'pending'
-                    && request.resource.data.isAdmin == false
-                    && !('role' in request.resource.data);
-
-      // Plain customers may only touch their own profile fields.
-      // Staff may additionally change "status" (approve/reject a user) and
-      // "pointId" (assign a rider/branch-manager to a hub) — but NEVER
-      // balance/isAdmin/role directly; those are Cloud-Function-only.
-      allow update: if (isOwner(userId) && onlyProfileFieldsChanged())
-                    || (
-                      isStaff()
-                      && request.resource.data.diff(resource.data).affectedKeys()
-                           .hasOnly(['status', 'pointId'])
-                    );
-
-      allow delete: if false;
+                    && request.resource.data.get('isAdmin', false) == false;
+      allow update: if (isMember() && uid() == userId
+                        && changed().hasOnly(['name', 'dob', 'address', 'photoUrl', 'fcmToken']))
+                    || (isStaff() && uid() != userId
+                        && changed().hasOnly(['status', 'pointId']));
     }
 
-    // ---------------------------------------------------------------
-    // Parcels/{parcelId}
-    // ---------------------------------------------------------------
     match /Parcels/{parcelId} {
-
-      function isParcelOwner() {
-        return isSignedIn() && resource.data.userId == uid();
+      function parcel() {
+        return get(/databases/$(database)/documents/Parcels/$(parcelId)).data;
+      }
+      function isParty(p) {
+        return isMember() && (p.userId == uid() || p.get('riderId', null) == uid());
       }
 
-      function isAssignedRider() {
-        return isSignedIn() && resource.data.riderId == uid();
-      }
-
-      // Full-document reads are restricted to the owner, the assigned
-      // rider, and staff. Anonymous/arbitrary "track by ID" lookups must
-      // use the getParcelTrackingPublic Cloud Function instead, which
-      // returns only status + timeline, not sender/receiver PII.
-      allow get: if isParcelOwner() || isAssignedRider() || isStaff();
-      allow list: if isSignedIn()
-                  && (
-                    // "my parcels" / "open H2H marketplace" queries
-                    request.query.limit <= 50
-                  );
-
-      allow create: if isSignedIn()
-                    && request.resource.data.userId == uid()
-                    && request.resource.data.status == 'Pending'
-                    && request.resource.data.cod is number
-                    && request.resource.data.cod >= 0
-                    && request.resource.data.deliveryCharge is number
-                    && request.resource.data.deliveryCharge >= 0
-                    && !('isCodPaid' in request.resource.data);
-
-      // isCodPaid and balance-linked settlement NEVER go through client
-      // writes — only confirmDeliveryAndSettle() (Admin SDK) sets it.
-      allow update: if !('isCodPaid' in request.resource.data.diff(resource.data).affectedKeys())
-                    && (
-                      // owner may edit their own parcel only pre-processing
-                      (isParcelOwner() && resource.data.status == 'Pending')
-                      // staff may process: status, currentLocation, rider assignment
-                      || (
-                        isStaff()
-                        && request.resource.data.diff(resource.data).affectedKeys()
-                             .hasOnly(['status', 'currentLocation',
-                                       'riderId', 'riderName', 'riderMobile'])
-                      )
-                      // a rider may accept an open H2H job for themself once
-                      || (
-                        isSignedIn()
-                        && resource.data.parcelCat == 'H2h'
-                        && resource.data.riderId == null
-                        && request.resource.data.diff(resource.data).affectedKeys()
-                             .hasOnly(['riderId', 'acceptedBy', 'status'])
-                        && request.resource.data.riderId == uid()
-                      )
-                    );
-
-      allow delete: if false;
+      allow read: if isStaff() || isParty(resource.data);
+      // Creation, rider acceptance, delivery and settlement: callables only.
+      allow update: if (isMember() && resource.data.userId == uid()
+                        && resource.data.status == 'Pending'
+                        && changed().hasOnly(['receiverName', 'receiverMobile',
+                                              'deliveryAddress', 'note']))
+                    || (isStaff()
+                        && changed().hasOnly(['status', 'riderId', 'riderName', 'riderMobile'])
+                        && resource.data.status != 'Delivered'
+                        && request.resource.data.status in ['Pending', 'Approved', 'Canceled']);
 
       match /TrackingHistory/{eventId} {
-        allow get, list: if isSignedIn();
-        allow create: if isStaff() || isAssignedRiderOnParent();
-        allow update, delete: if false; // append-only log
-
-        function isAssignedRiderOnParent() {
-          return isSignedIn()
-                 && get(/databases/$(database)/documents/Parcels/$(parcelId)).data.riderId == uid();
-        }
+        allow read: if isStaff() || isParty(parcel());
       }
 
-      match /DeliveryRequests/{requestId} {
-        allow get, list: if isSignedIn();
-        allow create: if isSignedIn()
+      // Document ID is the requester's UID, so each rider gets one request.
+      match /DeliveryRequests/{requesterId} {
+        allow read: if isStaff()
+                    || (isMember() && (requesterId == uid() || parcel().userId == uid()));
+        allow create: if isMember() && requesterId == uid()
+                      && request.resource.data.keys().hasOnly(
+                           ['requesterId', 'status', 'timestamp', 'proposedCharge'])
                       && request.resource.data.requesterId == uid()
-                      && request.resource.data.status == 'pending';
-        // the parcel owner (accept/reject) or staff may update status
-        allow update: if isStaff()
-                      || (
-                        isSignedIn()
-                        && get(/databases/$(database)/documents/Parcels/$(parcelId)).data.userId == uid()
-                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-                      );
-        allow delete: if false;
+                      && request.resource.data.status == 'pending'
+                      && request.resource.data.timestamp == request.time
+                      && (!('proposedCharge' in request.resource.data)
+                          || (request.resource.data.proposedCharge is number
+                              && request.resource.data.proposedCharge >= 0))
+                      && parcel().parcelCat == 'H2h'
+                      && parcel().status == 'Pending'
+                      && parcel().riderId == null
+                      && parcel().userId != uid();
       }
     }
 
-    // ---------------------------------------------------------------
-    // Chats/{chatId} and subcollections — participants only
-    // ---------------------------------------------------------------
     match /Chats/{chatId} {
-      function isParticipant() {
-        return isSignedIn()
-               && (resource.data.user1 == uid() || resource.data.user2 == uid());
+      function inChat(c) {
+        return isMember() && (c.user1 == uid() || c.user2 == uid());
+      }
+      function chat() {
+        return get(/databases/$(database)/documents/Chats/$(chatId)).data;
       }
 
-      allow get: if isParticipant() || isStaff();
-      allow list: if isSignedIn();
-      allow create: if isSignedIn()
-                    && (request.resource.data.user1 == uid() || request.resource.data.user2 == uid());
-      allow update: if isParticipant();
-      allow delete: if isParticipant();
+      allow read: if inChat(resource.data);
+      allow create: if inChat(request.resource.data)
+                    && request.resource.data.user1 != request.resource.data.user2;
+      allow update: if inChat(resource.data)
+                    && changed().hasOnly(['lastMessage', 'lastTimestamp',
+                                          'unread_user1', 'unread_user2']);
 
       match /Messages/{messageId} {
-        allow get, list: if isSignedIn()
-                          && get(/databases/$(database)/documents/Chats/$(chatId)).data.keys().hasAny(['user1'])
-                          && (
-                            get(/databases/$(database)/documents/Chats/$(chatId)).data.user1 == uid()
-                            || get(/databases/$(database)/documents/Chats/$(chatId)).data.user2 == uid()
-                          );
-        allow create: if isSignedIn() && request.resource.data.senderId == uid();
-        allow update, delete: if false; // messages are immutable once sent
+        allow read: if inChat(chat());
+        allow create: if inChat(chat())
+                      && request.resource.data.senderId == uid()
+                      && request.resource.data.receiverId != uid()
+                      && request.resource.data.receiverId in [chat().user1, chat().user2]
+                      && !exists(/databases/$(database)/documents/Blocked/$(request.resource.data.receiverId)/users/$(uid()));
       }
-
       match /typingStatus/{typingUid} {
-        allow get, list: if isSignedIn();
-        allow write: if isOwner(typingUid);
+        allow read: if inChat(chat());
+        allow write: if inChat(chat()) && typingUid == uid();
       }
     }
 
     match /Blocked/{blockerUid}/users/{blockedUid} {
-      allow get, list: if isOwner(blockerUid) || isStaff();
-      allow create, delete: if isOwner(blockerUid);
-      allow update: if false;
+      allow read: if isMember() && uid() in [blockerUid, blockedUid];
+      allow create, delete: if isMember() && uid() == blockerUid;
     }
 
     match /Reports/{reportId} {
-      allow get, list: if isStaff();
-      allow create: if isSignedIn() && request.resource.data.reporterId == uid();
-      allow update, delete: if isAdmin();
+      allow read: if isStaff();
+      allow create: if isMember() && request.resource.data.reporterId == uid();
     }
 
-    // ---------------------------------------------------------------
-    // Routes/{routeId} — rider-posted travel routes (public marketplace)
-    // ---------------------------------------------------------------
+    // Riders publish their phone here on purpose, so senders can contact them.
     match /Routes/{routeId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == uid();
-      allow update, delete: if isSignedIn() && resource.data.userId == uid() || isStaff();
+      allow read: if isMember();
+      allow create: if isMember() && request.resource.data.userId == uid();
+      allow update: if isMember() && resource.data.userId == uid()
+                    && request.resource.data.userId == uid();
+      allow delete: if isStaff() || (isMember() && resource.data.userId == uid());
     }
 
-    // ---------------------------------------------------------------
-    // WithdrawRequests/{id} — settlement is Cloud-Function-only
-    // ---------------------------------------------------------------
     match /WithdrawRequests/{requestId} {
-      allow get: if isSignedIn() && (resource.data.wruserId == uid() || isStaff());
-      allow list: if isSignedIn();
-      allow create: if isSignedIn()
-                    && request.resource.data.wruserId == uid()
-                    && request.resource.data.status == 'Pending';
-      // No client (including staff) may update a withdrawal directly —
-      // approval/rejection must go through decideWithdrawal(), which
-      // debits users.balance and sets status inside one transaction.
-      allow update, delete: if false;
+      allow read: if isStaff() || (isMember() && resource.data.wruserId == uid());
     }
 
-    // ---------------------------------------------------------------
-    // Reference/lookup collections — public read, admin-only write
-    // ---------------------------------------------------------------
-    match /Points/{id} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-    }
-    match /ParcelTypes/{id} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-    }
-    match /DeliveryTypes/{id} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-    }
-    match /districts/{districtId} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-
-      match /upazilas/{upazilaId} {
-        allow get, list: if isSignedIn();
-        allow write: if isAdmin();
-      }
-    }
-
-    // Default deny for anything not explicitly matched above.
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    match /Points/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /ParcelTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /DeliveryTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /districts/{document=**} { allow read: if isMember(); allow write: if isAdmin(); }
   }
 }

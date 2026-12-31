@@ -1,25 +1,26 @@
-# Phase 1 Foundation — Roles, Security Rules & Server-Trusted Money Logic
+# Phase 1 Foundation: Roles, Security Rules & Server-Trusted Money Logic
 
-This is the shared backend foundation for the rebuild described in the
-project plan: a **React Native** app (`uri-courier-mobile`, repo to be
-created) and a **Next.js admin/branch-manager panel + public website**
-(`uri-courier-admin-web`, repo to be created), both talking to the
-**same existing Firebase project** (`projecturi-00360`) — no database
-migration, no new backend server.
+> **Do not deploy this to `projecturi-00360` while the legacy Android app is
+> in use.** The rules block access that app depends on: login by phone number,
+> parcel creation, tracking, hub processing, the H2H marketplace and
+> withdrawals. Develop against a separate Firebase project, then deploy to
+> production and retire the old app at the same time.
+>
+> The live project's current rules are not in this repository. Save a copy
+> from the Firebase console before replacing them.
 
-It directly fixes the Critical/High findings from
-`URI_COURIER_DATA_STRUCTURE.md` (Sections 18, 19, 21):
-money fields trusted from the client, no role enforcement anywhere,
-`Rdc`/`riderId`/`isCodPaid` logic that could never actually work, and
-unrestricted PII exposure via "track by parcel ID."
+This is the shared backend for `uri-courier-mobile` (React Native) and
+`uri-courier-admin-web` (Next.js). It addresses the money, role and personal
+data findings in `URI_COURIER_DATA_STRUCTURE.md`.
 
-## What was added in this commit
+## What is here
 
 | File | Purpose |
 |---|---|
 | `firestore.rules` | Role-aware access control for every collection. Denies direct client writes to money fields entirely. |
-| `firestore.indexes.json` | Composite indexes for the compound queries the apps will run (owner+timestamp, pointId+role, etc.) |
-| `functions/index.js` (additions) | `setUserRole`, `approveUser`, `requestWithdrawal`, `decideWithdrawal`, `confirmDeliveryAndSettle`, `getParcelTrackingPublic` — see below |
+| `firestore.indexes.json` | Composite indexes for the compound queries the apps will run |
+| `functions/index.js` | Callable functions, see below |
+| `functions/test/` | Security tests, run against the Firestore emulator |
 | `firebase.json` | Now points at the rules/indexes files so `firebase deploy` picks them up |
 
 ## Role model
@@ -59,66 +60,50 @@ Never commit `serviceAccountKey.json` to any repository (download it fresh
 from Firebase Console → Project Settings → Service Accounts, keep it local,
 delete the bootstrap script after the one-time run).
 
-## Money now only moves through Cloud Functions
+## Cloud Functions
 
-Both new apps (mobile + admin panel) **must call these callable functions
-instead of writing `balance`/`isCodPaid`/withdrawal fields directly** —
-`firestore.rules` denies those writes from any client, by design:
+Clients cannot write parcels, balances or withdrawals directly.
 
-| Function | Caller | Replaces |
+| Function | Caller | Notes |
 |---|---|---|
-| `requestWithdrawal({amount, method, phone})` | any signed-in user | `WalletActivity`'s direct `.add()` + immediate balance debit (which the legacy app never reversed on rejection — fixed here: balance only changes on approval) |
-| `decideWithdrawal({requestId, decision})` | admin / branch_manager | the (missing) approval screen — legacy app had no code path that ever changed `WithdrawRequests.status` |
-| `confirmDeliveryAndSettle({parcelId, status, point})` | staff, or the assigned rider | `HubActivity`/`ParcelStatusActivity`/`UriStatus`'s client-side COD and rider-balance crediting (which used the never-populated `Rdc`/`riderId` fields — this function uses `deliveryCharge`/`riderId` consistently end to end) |
-| `getParcelTrackingPublic({parcelId})` | any signed-in user | `TrackActivity`'s raw document read (which exposed full sender/receiver PII to anyone who could scan/guess a parcel ID) — returns status + timeline only |
-| `setUserRole({targetUid, role, pointId})` | admin only | the never-functional `isAdmin`/`role` fields |
-| `approveUser({targetUid})` | admin / branch_manager | the missing `ApprovePendingUsersActivity` (declared in the old Android manifest, source never existed) — flips `users.status` from `"pending"` to `"active"` |
+| `createParcel({parcelCat, ...})` | registered user | Allocates the parcel ID and sets the official charge (100) |
+| `listOpenH2hParcels({pickupDistrict?, deliveryDistrict?})` | registered user | Marketplace view without contact details; jobs under 48 hours old |
+| `acceptDeliveryRequest({parcelDocId, requesterId})` | parcel's sender | Assigns the rider and applies their proposed charge |
+| `confirmDeliveryAndSettle({parcelDocId, status, point?})` | assigned rider or staff | Riders report status; wallets move only when staff who are not the sender or rider confirm `Delivered` |
+| `getParcelTrackingPublic({parcelId})` | anyone, including anonymous sessions | Status and timeline only |
+| `requestWithdrawal({amount, method, phone})` | registered user | Balance is unchanged until approval |
+| `decideWithdrawal({requestId, decision})` | staff, not the requester | `requestId` is the Firestore document ID |
+| `setUserRole({targetUid, role, pointId?})` | admin | |
+| `approveUser({targetUid})` | staff | |
 
-## Schema notes for the new apps (do this from day one, don't inherit the old bugs)
+A rider asks for an H2H job by creating
+`Parcels/{id}/DeliveryRequests/{their own uid}` with `requesterId`,
+`status: "pending"`, `timestamp: serverTimestamp()` and an optional
+`proposedCharge`.
 
-- Create H2H parcels with **`riderId: null` explicitly set** (not omitted) —
-  the security rule that lets a rider claim an open job reads this field.
-- Use **`deliveryCharge`** as the single field name for the delivery fee on
-  both official and H2H parcels. Do not introduce a second `Rdc` field — that
-  split field name is exactly the bug documented in
-  `URI_COURIER_DATA_STRUCTURE.md` Section 6.2/19.
-- Any Firestore **list query must include `.limit(n)` with `n <= 50`** —
-  `firestore.rules` enforces this ceiling so no screen can accidentally pull
-  an entire unbounded collection (the audit flagged every legacy list screen
-  for doing exactly that).
-- Don't write `oneSignalPlayerId` and `playerId` as two different fields for
-  the same thing — pick one push-token field name and use it consistently in
-  both the write path (profile/home screen) and the read path (notification
-  senders).
+## Open items
 
-## ⚠️ Not yet validated against a live Firebase project
+- **Existing withdrawal requests** have negative amounts and were already
+  deducted from the wallet. `decideWithdrawal` refuses to approve or reject
+  them; settle them by hand.
+- **H2H payment:** settling credits the rider's wallet, but nothing charges the
+  sender. Staff must collect that money before confirming until a payment
+  method is chosen.
+- **Delivery OTP** is not implemented. The legacy OTP was generated on the
+  phone; a replacement must run in a Cloud Function.
+- **Account approval** (`status: "pending"`) is recorded but does not yet block
+  anything.
+- **Leaked credentials** need rotating: the SMS API key in the legacy source,
+  and the committed signing keystore. Removing them from the code is not
+  enough, because they remain in git history.
 
-I do not have Firebase CLI credentials or network access to
-`firebase.googleapis.com` from this session, so **these rules and functions
-have not been run through the Firestore emulator or a real deploy.** Before
-relying on this in production:
+## Testing
 
 ```bash
-firebase login
-firebase emulators:start --only firestore,functions   # smoke-test rules + functions locally
-firebase deploy --only firestore:rules,firestore:indexes,functions
+npm install -g firebase-tools   # current versions need Java 25+
+cd functions && npm install && npm test
 ```
 
-`node --check functions/index.js` passes (plain JS syntax is valid) and the
-two JSON config files parse correctly — that is the extent of what could be
-verified here.
-
-## Next steps (Phase 1 plan)
-
-1. ✅ Firestore rules + indexes + money/role Cloud Functions (this commit)
-2. ⬜ Create `uri-courier-mobile` (React Native) and `uri-courier-admin-web`
-   (Next.js) repos — **blocked on you**: this session's GitHub integration
-   can push to existing repos but cannot create new ones (`403 Resource not
-   accessible by integration`). Create two empty repos under `kabir31416`
-   with those names and I'll scaffold both.
-3. ⬜ React Native app: auth, official parcel booking, H2H marketplace,
-   tracking (via `getParcelTrackingPublic`), chat, wallet.
-4. ⬜ Next.js admin panel: pending-user approval, parcel oversight, branch
-   management, withdrawal decisions (via `decideWithdrawal`).
-5. ⬜ Public website: landing page, public tracking, sender/rider signup.
-6. ⬜ iOS build from the same React Native codebase.
+The tests in `functions/test/` run the rules and the parcel, settlement,
+withdrawal and tracking functions against the Firestore emulator. `setUserRole`,
+`approveUser`, the composite indexes and a real deployment are untested.
