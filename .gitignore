@@ -16,3 +16,6 @@ local.properties
 
 # Firebase emulator logs
 *-debug.log
+
+# Written by the first deploy
+functions/.env*

@@ -66,7 +66,7 @@ npm install
 cp .env.example .env.local     # Windows: copy .env.example .env.local
 ```
 
-`.env.local` খুলে চারটা মান বসান, তারপর `npx expo start`। ফোনে Expo Go দিয়ে QR কোড স্ক্যান করুন।
+প্রজেক্টের মানগুলো ওই ফাইলে বসানোই আছে। এবার `npx expo start`। ফোনে Expo Go দিয়ে QR কোড স্ক্যান করুন।
 
 ## ঘ. নিজেকে অ্যাডমিন করা
 
