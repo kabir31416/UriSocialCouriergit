@@ -32,8 +32,27 @@
 | Pages went blank or did nothing when something failed | Loading, empty, error and offline states with a way forward |
 | "Coming soon" buttons | Removed. Every button does something |
 
-The journey line (two places joined by a line that fills as the parcel moves) is
-the one distinctive element. It appears wherever a parcel does.
+The journey line (two places joined by a line that fills as the parcel moves)
+appears wherever a parcel does.
+
+**Added after the first review:**
+
+- **Delivery banner.** Home and login open with a moving scene: someone cycles a
+  URI parcel past a river, a bridge and a village. It is drawn in code, so it
+  adds no picture files, and it stays still for people who ask their phone for
+  less motion.
+- **Travel pass profile.** The account page shows a pass with the person's
+  details, how much they have sent and carried, and a stamp for every district
+  their parcels reached.
+- **Identity check (KYC).** People photograph both sides of their NID card, take
+  a selfie holding a code on paper, and name someone who knows them. Staff
+  compare everything in the Hub, then approve or say what to fix. Approved
+  people get "Identity checked by URI" next to their name on offers and trips.
+  Photos come from the camera only, not the gallery. The check is optional for
+  now.
+- **Softer surfaces, four shortcuts on Home, and Kohinoor Bangla.** iPhones
+  include that font. Android shows Hind Siliguri, from the same foundry, until
+  URI has a licence and the files (`src/fonts.ts`).
 
 **Three faults were fixed along the way:**
 
@@ -49,9 +68,9 @@ the one distinctive element. It appears wherever a parcel does.
 | Tabs | Home, Parcels, Carry, Inbox, Account |
 | Sending | Send (route, parcel, receiver, check), parcel page with offers, tracking by number, trips by riders, trip page |
 | Carrying | Parcel request, carrying job, post a trip |
-| Account | Login, sign up (four steps), wallet, my details, help |
+| Account | Login, sign up (four steps), wallet, my details, identity check, help |
 | Shared | Chat, scan |
-| Staff | Hub work lists, hub parcel page with label |
+| Staff | Hub work lists, hub parcel page with label, identity checks |
 
 These replace 27 older pages. Nothing they did was dropped, except buttons that
 had no function and the "lot" field. "Lot" is still in the data, set to 1, but
@@ -67,6 +86,8 @@ people are no longer asked for it.
 | `components/form.tsx` | Text and password fields, place search, From and To picker |
 | `components/sheet.tsx` | Bottom sheet and confirmation |
 | `components/parcel.tsx` | Journey line, parcel, request and trip cards, timeline, contact |
+| `components/delivery-scene.tsx` | The moving banner |
+| `components/kyc.tsx`, `camera.tsx` | Identity check card, photos and camera |
 | `components/icon.tsx` | One outline icon set in place of picture icons |
 | `lib/use-form.ts`, `use-steps.ts`, `use-action.ts` | Validation, multi-step forms, progress and error handling |
 | `lib/parcel.ts`, `wallet.ts`, `send.ts` | Status wording, money and booking rules, kept apart from screens so they can be tested |
@@ -105,6 +126,7 @@ These are in the app but use a stand-in, and must not go live as they are.
 | All data | Sample data in memory |
 | Login | Accepts any well-formed details |
 | Sign up and delivery codes | Always `1234`. No SMS is sent |
+| Identity check | Photos stay on the phone and staff see drawn samples. The code comes from the app |
 | "Forgot password" | Opens the help page |
 | Delete account | Opens an email to URI |
 
@@ -114,13 +136,14 @@ them would mislead people:
 - Pickup code (R14), notifications for offers and deliveries (R17), urgent
   deadlines (R18), cancelling by the sender (R19), ratings and claims (R23) and
   seller tools (R24)
-- An "ID checked" badge, parcel photos, live location and bKash payment
+- Parcel photos, live location and bKash payment
 
 ## 7. What the backend must provide
 
 | Priority | Needed | Why |
 | --- | --- | --- |
 | Before launch | Delivery and pickup codes checked by the server | The rider can otherwise mark anything delivered |
+| Before launch | Identity checks: private photo storage, one account per NID, a code chosen by the server, a log of who opened which photo, and a rule that staff cannot approve themselves | Otherwise the check mark means nothing, and ID photos could leak |
 | Before launch | SMS code for sign up and password reset | Phone numbers are not verified |
 | Before launch | Let a sender cancel, and close a request that was posted again | The app can only point to customer care |
 | Before launch | Save value, second phone number and lot in `createParcel` | They are typed but would be lost |
@@ -129,6 +152,8 @@ them would mislead people:
 | Before launch | Hold money back when a withdrawal is requested | The server compares each request with the full balance, so the same money can be requested twice. The app now holds it back, but the server must too |
 | Before launch | Decline an offer | There is no function for it |
 | Before launch | Let staff edit receiver details | The rules allow only the sender |
+| Decision | How long ID photos are kept, and who may open them | People must be told before they agree. Ask a lawyer about the current data protection rules |
+| Decision | Whether carrying needs an approved identity | Today it only adds a check mark |
 | Decision | Whether the 1% charge is real | The server does not apply it |
 | Decision | How URI collects the ৳100 and the rider's charge | Neither is collected today |
 | Soon | A staff page for chat reports | Reports are stored, but there is no page to read them |
@@ -142,14 +167,14 @@ Run on the final version of the code.
 | Check | Result |
 | --- | --- |
 | TypeScript and lint | No errors |
-| Unit tests (`npm test`) | 15 of 15 passed |
-| Complete user journeys in a browser | 15 of 15 passed |
-| Android and iOS JavaScript bundles | Both build: 3.7 MB and 3.3 MB |
-| Accessibility, 20 pages | Every button and field has a name, buttons are at least 44 px, text contrast is at least 4.5:1 |
-| Text enlarged 1.5 times, 20 pages | Nothing cut off |
+| Unit tests (`npm test`) | 16 of 16 passed |
+| Complete user journeys in a browser | 17 of 17 passed |
+| Android and iOS JavaScript bundles | Both build: 3.7 MB and 3.4 MB |
+| Accessibility, 23 pages | Every button and field has a name, buttons are at least 44 px, text contrast is at least 4.5:1 |
+| Text enlarged 1.5 times, 23 pages | Nothing cut off |
 | Screen widths 320, 360, 412 and 834 | No page is wider than the screen |
 
-The 15 journeys cover login and logout, sign up, both kinds of booking, offers,
+The 17 journeys cover login and logout, sign up, the identity check and its review, both kinds of booking, offers,
 expired requests, offering to carry, the carrying job, trips, wallet, chat,
 staff work, tracking, going offline, and switching to English. They include
 wrong input, the back button in the middle of a form, and a customer trying to
@@ -161,9 +186,10 @@ An animation library that added 0.9 MB to the Android bundle was also taken out.
 **Not tested**, because this environment has no phone or emulator:
 
 - Any real Android or iOS device
-- The camera scanner, the phone's date picker, and calls or email
+- The camera for scanning and for the identity check, the phone's date picker, and calls or email
 - The on-screen keyboard, screen readers and swipe gestures
-- Speed on a low-cost phone (R31)
+- Speed on a low-cost phone (R31), above all the moving banner
+- Kohinoor Bangla on an iPhone
 
 ## 9. Remaining issues
 
