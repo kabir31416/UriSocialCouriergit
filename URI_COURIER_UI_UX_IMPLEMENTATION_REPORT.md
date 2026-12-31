@@ -48,8 +48,9 @@ appears wherever a parcel does.
   a selfie holding a code on paper, and name someone who knows them. Staff
   compare everything in the Hub, then approve or say what to fix. Approved
   people get "Identity checked by URI" next to their name on offers and trips.
-  Photos come from the camera only, not the gallery. The check is optional for
-  now.
+  Photos come from the camera only, not the gallery. **Carrying requires an
+  approved check**: offers, trips and chats with the sender of an open request
+  stay closed until then. Sending does not need it.
 - **Softer surfaces, four shortcuts on Home, and Kohinoor Bangla.** iPhones
   include that font. Android shows Hind Siliguri, from the same foundry, until
   URI has a licence and the files (`src/fonts.ts`).
@@ -114,8 +115,8 @@ Four packages were added: an icon set, the Hind Siliguri font, on-device storage
   and date of birth, because the database rules do not allow adding them later.
 - The Hub opens only for staff accounts.
 
-One rule became stricter, as approved in R15: before a match, both sides see only
-a first name and a thana.
+Two rules became stricter. Before a match, both sides see only a first name and a
+thana (R15). Only people with an approved identity can carry.
 
 ## 6. Incomplete features
 
@@ -144,6 +145,7 @@ them would mislead people:
 | --- | --- | --- |
 | Before launch | Delivery and pickup codes checked by the server | The rider can otherwise mark anything delivered |
 | Before launch | Identity checks: private photo storage, one account per NID, a code chosen by the server, a log of who opened which photo, and a rule that staff cannot approve themselves | Otherwise the check mark means nothing, and ID photos could leak |
+| Before launch | Refuse offers and trips from people without an approved identity (`sendRequest`, trips), and riders assigned by staff who have none | The app blocks its own buttons, but only the server can enforce the rule |
 | Before launch | SMS code for sign up and password reset | Phone numbers are not verified |
 | Before launch | Let a sender cancel, and close a request that was posted again | The app can only point to customer care |
 | Before launch | Save value, second phone number and lot in `createParcel` | They are typed but would be lost |
@@ -153,7 +155,6 @@ them would mislead people:
 | Before launch | Decline an offer | There is no function for it |
 | Before launch | Let staff edit receiver details | The rules allow only the sender |
 | Decision | How long ID photos are kept, and who may open them | People must be told before they agree. Ask a lawyer about the current data protection rules |
-| Decision | Whether carrying needs an approved identity | Today it only adds a check mark |
 | Decision | Whether the 1% charge is real | The server does not apply it |
 | Decision | How URI collects the ৳100 and the rider's charge | Neither is collected today |
 | Soon | A staff page for chat reports | Reports are stored, but there is no page to read them |
@@ -169,12 +170,13 @@ Run on the final version of the code.
 | TypeScript and lint | No errors |
 | Unit tests (`npm test`) | 16 of 16 passed |
 | Complete user journeys in a browser | 17 of 17 passed |
-| Android and iOS JavaScript bundles | Both build: 3.7 MB and 3.4 MB |
+| Android and iOS JavaScript bundles | Both build: 3.8 MB and 3.4 MB |
 | Accessibility, 23 pages | Every button and field has a name, buttons are at least 44 px, text contrast is at least 4.5:1 |
 | Text enlarged 1.5 times, 23 pages | Nothing cut off |
 | Screen widths 320, 360, 412 and 834 | No page is wider than the screen |
 
-The 17 journeys cover login and logout, sign up, the identity check and its review, both kinds of booking, offers,
+The 17 journeys cover login and logout, sign up, the identity check from
+sending photos to the first offer, its review by staff, both kinds of booking, offers,
 expired requests, offering to carry, the carrying job, trips, wallet, chat,
 staff work, tracking, going offline, and switching to English. They include
 wrong input, the back button in the middle of a form, and a customer trying to
