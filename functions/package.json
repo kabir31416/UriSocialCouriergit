@@ -2,12 +2,9 @@
   "name": "functions",
   "description": "Cloud Functions for Firebase",
   "scripts": {
-    "serve": "firebase emulators:start --only functions",
-    "shell": "firebase functions:shell",
-    "start": "npm run shell",
-    "deploy": "firebase deploy --only functions",
+    "serve": "firebase emulators:start --project demo-uri",
     "logs": "firebase functions:log",
-    "test": "firebase emulators:exec --project demo-uri --only firestore \"node --test test/security.test.js\""
+    "test": "firebase emulators:exec --project demo-uri --only firestore,auth,storage \"node --test test/security.test.js\""
   },
   "engines": {
     "node": "22"

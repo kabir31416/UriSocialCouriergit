@@ -1,0 +1,353 @@
+const { randomInt } = require("node:crypto");
+const { FieldPath, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const {
+  db, users, parcels, identities, STAFF, refuse, requireSignedIn, requireMember, requireRole,
+  requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
+} = require("./lib");
+
+const OFFICIAL_DELIVERY_CHARGE = 100;
+const OPEN_FOR = 48 * 60 * 60 * 1000;
+const MAX_OFFERS = 50;
+const MAX_HISTORY = 200;
+const MAX_CODE_TRIES = 5;
+
+/** The code the receiver gives the rider. Only the sender can read it. */
+const deliveryCodes = db.collection("DeliveryCodes");
+
+const event = (location, uid) => FieldValue.arrayUnion({ location, at: Timestamp.now(), by: uid });
+
+/** Money a finished delivery still has to move. */
+const owes = (p) => ({
+  cod: p.cod > 0 && p.isCodPaid !== true,
+  rider: p.parcelCat === "H2h" && !!p.riderId && p.deliveryCharge > 0 && p.riderPaid !== true,
+});
+
+/** True while URI staff have something to do. Their work list is a query on this field. */
+function needsStaff(p) {
+  if (p.status === "Canceled") return false;
+  // A hand to hand parcel waits for its sender to choose a rider.
+  if (p.status === "Pending") return p.parcelCat === "Official";
+  return p.status !== "Delivered" || owes(p).cod || owes(p).rider;
+}
+
+/** Reads the parcel, applies what `change` returns, and keeps `forStaff` right. */
+const changeParcel = (docId, change) =>
+  db.runTransaction(async (tx) => {
+    const ref = parcels.doc(docId);
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Parcel not found.");
+    const updates = await change(snap.data(), tx);
+    tx.update(ref, { ...updates, forStaff: needsStaff({ ...snap.data(), ...updates }) });
+  });
+
+exports.createParcel = onCall(async (request) => {
+  const uid = requireMember(request);
+  const { data } = request;
+  const { parcelCat } = data || {};
+  if (!["Official", "H2h"].includes(parcelCat)) {
+    throw new HttpsError("invalid-argument", "parcelCat must be Official or H2h.");
+  }
+  const isH2h = parcelCat === "H2h";
+
+  const parcel = {
+    parcelCat,
+    userId: uid,
+    receiverName: requireText(data, "receiverName", 100),
+    receiverMobile: requireMobile(data, "receiverMobile"),
+    deliveryDistrict: requireText(data, "deliveryDistrict", 100),
+    deliveryUpazila: requireText(data, "deliveryUpazila", 100),
+    deliveryAddress: requireText(data, "deliveryAddress"),
+    parcelType: requireText(data, "parcelType", 100),
+    weight: requireAmount(data, "weight", { min: 0.01, max: 1000 }),
+    note: optionalText(data, "note"),
+    cod: isH2h ? 0 : requireAmount(data, "cod"),
+    deliveryCharge: isH2h ? requireAmount(data, "deliveryCharge", { min: 1 }) : OFFICIAL_DELIVERY_CHARGE,
+    deliveryType: isH2h ? "Hand To Hand" : requireText(data, "deliveryType", 100),
+    riderId: null,
+    status: "Pending",
+    offers: {},
+    history: [],
+    isCodPaid: false,
+    riderPaid: false,
+    timestamp: FieldValue.serverTimestamp(),
+  };
+  if (data.altPhone) parcel.altPhone = requireMobile(data, "altPhone");
+  if (isH2h) {
+    parcel.pickupDistrict = requireText(data, "pickupDistrict", 100);
+    parcel.pickupUpazila = requireText(data, "pickupUpazila", 100);
+    parcel.pickupAddress = requireText(data, "pickupAddress");
+    parcel.description = optionalText(data, "description");
+    parcel.parcelValue = requireAmount({ value: data.parcelValue ?? 0 }, "value");
+  }
+  parcel.forStaff = needsStaff(parcel);
+
+  const ref = parcels.doc();
+  await db.runTransaction(async (tx) => {
+    const sender = await tx.get(users.doc(uid));
+    if (!sender.exists) throw new HttpsError("failed-precondition", "Complete your profile first.");
+
+    let parcelId;
+    for (let attempt = 0; attempt < 5 && !parcelId; attempt++) {
+      const candidate = String(randomInt(100000, 1000000));
+      const clash = await tx.get(parcels.where("parcelId", "==", candidate).limit(1));
+      if (clash.empty) parcelId = candidate;
+    }
+    if (!parcelId) throw new HttpsError("resource-exhausted", "Could not allocate a parcel ID.");
+
+    parcel.parcelId = parcelId;
+    parcel.senderName = sender.data().name || "";
+    parcel.senderPhone = sender.data().phone || "";
+    tx.create(ref, parcel);
+    tx.create(deliveryCodes.doc(ref.id), { userId: uid, code: String(randomInt(1000, 10000)), tries: 0 });
+  });
+
+  return { ok: true, id: ref.id, parcelId: parcel.parcelId };
+});
+
+// Travelers browse here instead of reading Parcels, which holds contact details.
+exports.listOpenH2hParcels = onCall(async (request) => {
+  const uid = requireMember(request);
+  const { pickupDistrict, deliveryDistrict } = request.data || {};
+
+  let query = parcels
+    .where("parcelCat", "==", "H2h")
+    .where("status", "==", "Pending")
+    .where("riderId", "==", null)
+    .where("timestamp", ">", new Date(Date.now() - OPEN_FOR));
+  if (pickupDistrict) query = query.where("pickupDistrict", "==", pickupDistrict);
+  if (deliveryDistrict) query = query.where("deliveryDistrict", "==", deliveryDistrict);
+
+  const snap = await query.orderBy("timestamp", "desc").limit(100).get();
+  return {
+    parcels: snap.docs
+      .filter((d) => d.data().userId !== uid && d.data().offers?.[uid]?.status !== "rejected")
+      .map((d) => {
+        const p = d.data();
+        return {
+          id: d.id,
+          parcelId: p.parcelId,
+          pickupDistrict: p.pickupDistrict,
+          pickupUpazila: p.pickupUpazila,
+          deliveryDistrict: p.deliveryDistrict,
+          deliveryUpazila: p.deliveryUpazila,
+          parcelType: p.parcelType,
+          description: p.description,
+          weight: p.weight,
+          deliveryCharge: p.deliveryCharge,
+          createdAt: p.timestamp.toMillis(),
+          myCharge: p.offers?.[uid]?.charge ?? null,
+        };
+      }),
+  };
+});
+
+/** A rider asks to carry a parcel, or changes the charge they asked for. */
+exports.sendOffer = onCall(async (request) => {
+  const uid = requireMember(request);
+  const docId = requireId(request.data, "parcelDocId");
+  const charge = requireAmount(request.data, "charge", { min: 1 });
+  await db.runTransaction(async (tx) => {
+    const [parcel, identity, rider] = await tx.getAll(parcels.doc(docId), identities.doc(uid), users.doc(uid));
+    requireApproved(identity);
+    const p = parcel.data();
+    if (!p || !isOpen(p) || p.offers?.[uid]?.status === "rejected") {
+      throw refuse("failed-precondition", "gone", "This parcel is no longer open.");
+    }
+    if (p.userId === uid) throw new HttpsError("permission-denied", "This is your own parcel.");
+    if (!p.offers?.[uid] && Object.keys(p.offers || {}).length >= MAX_OFFERS) {
+      throw refuse("resource-exhausted", "gone", "This parcel has enough offers.");
+    }
+    tx.update(parcel.ref, new FieldPath("offers", uid), {
+      name: firstName(rider.data()?.name), charge, status: "pending", at: Timestamp.now(),
+    });
+  });
+  return { ok: true };
+});
+
+function requireOwnPending(p, uid) {
+  if (p.userId !== uid) throw new HttpsError("permission-denied", "Only the sender can do this.");
+  if (p.riderId || p.status !== "Pending") throw refuse("failed-precondition", "gone", "This parcel is no longer open.");
+}
+
+exports.rejectOffer = onCall(async (request) => {
+  const uid = requireMember(request);
+  const docId = requireId(request.data, "parcelDocId");
+  const riderId = requireId(request.data, "requesterId");
+  await db.runTransaction(async (tx) => {
+    const parcel = await tx.get(parcels.doc(docId));
+    requireOwnPending(parcel.data() || {}, uid);
+    if (parcel.data().offers?.[riderId]) tx.update(parcel.ref, new FieldPath("offers", riderId, "status"), "rejected");
+  });
+  return { ok: true };
+});
+
+exports.acceptDeliveryRequest = onCall(async (request) => {
+  const uid = requireMember(request);
+  const docId = requireId(request.data, "parcelDocId");
+  const riderId = requireId(request.data, "requesterId");
+  await changeParcel(docId, async (p, tx) => {
+    requireOwnPending(p, uid);
+    const offer = p.offers?.[riderId];
+    const rider = await tx.get(users.doc(riderId));
+    if (offer?.status !== "pending" || !rider.exists) throw new HttpsError("not-found", "Offer not found.");
+    // The rider may have changed the charge after the sender last saw it.
+    if (request.data.charge !== offer.charge) throw refuse("aborted", "changed", "The charge has changed.");
+    return {
+      riderId, riderName: rider.data().name || "", riderMobile: rider.data().phone || "",
+      status: "Approved", deliveryCharge: offer.charge, offers: {}, history: event("Request accepted", uid),
+    };
+  });
+  return { ok: true };
+});
+
+exports.editReceiver = onCall(async (request) => {
+  const uid = requireMember(request);
+  const updates = {
+    receiverName: requireText(request.data, "receiverName", 100),
+    receiverMobile: requireMobile(request.data, "receiverMobile"),
+    deliveryAddress: requireText(request.data, "deliveryAddress"),
+  };
+  const isStaff = STAFF.includes(request.auth.token.role);
+  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    if (!isStaff && p.userId !== uid) throw new HttpsError("permission-denied", "Only the sender can do this.");
+    const open = isStaff ? !["Delivered", "Canceled"].includes(p.status) : p.status === "Pending";
+    if (!open) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
+    return updates;
+  });
+  return { ok: true };
+});
+
+/** Approve, cancel or reopen. Progress goes through confirmDeliveryAndSettle. */
+exports.setParcelStatus = onCall(async (request) => {
+  requireRole(request, STAFF);
+  const { status } = request.data || {};
+  if (!["Pending", "Approved", "Canceled"].includes(status)) {
+    throw new HttpsError("invalid-argument", "status must be Pending, Approved or Canceled.");
+  }
+  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    if (p.status === "Delivered") throw new HttpsError("failed-precondition", "Parcel is already delivered.");
+    // A hand to hand parcel that is pending again needs a new rider.
+    const reopens = status === "Pending" && p.parcelCat === "H2h";
+    return { status, ...(reopens && { riderId: null, riderName: "", riderMobile: "" }) };
+  });
+  return { ok: true };
+});
+
+exports.assignRider = onCall(async (request) => {
+  const uid = requireRole(request, STAFF);
+  const riderName = requireText(request.data, "name", 100);
+  const riderMobile = requireMobile(request.data, "phone");
+  // An account sees the parcel and earns from it, so link one only if its owner is known.
+  const account = (await users.where("phone", "==", riderMobile).limit(1).get()).docs[0];
+  const linked = account && isApproved(await identities.doc(account.id).get()) ? account.id : null;
+  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    if (["Delivered", "Canceled"].includes(p.status)) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
+    if (linked && linked === p.userId) throw new HttpsError("failed-precondition", "The sender cannot be the rider.");
+    return {
+      riderId: linked, riderName, riderMobile, history: event("Rider Assigned", uid),
+      // Riders must no longer see it as open.
+      ...(p.parcelCat === "H2h" && p.status === "Pending" && { status: "Approved", offers: {} }),
+    };
+  });
+  return { ok: true, linked: linked !== null };
+});
+
+// Riders can report progress, including delivery, but wallets move only when
+// uninvolved staff confirm. Otherwise a sender and rider could invent a COD
+// amount and pay themselves.
+exports.confirmDeliveryAndSettle = onCall(async (request) => {
+  const uid = requireMember(request);
+  const { status, code } = request.data || {};
+  const docId = requireId(request.data, "parcelDocId");
+  const ALLOWED_STATUSES = ["Picked Up", "Received In", "Sent To", "Delivered", "Return To"];
+  if (!ALLOWED_STATUSES.includes(status)) {
+    throw new HttpsError("invalid-argument", `status must be one of ${ALLOWED_STATUSES.join(", ")}.`);
+  }
+  const place = optionalText(request.data, "point", 100);
+  const isStaff = STAFF.includes(request.auth.token.role);
+  const parcelRef = parcels.doc(docId);
+  const codeRef = deliveryCodes.doc(docId);
+
+  const result = await db.runTransaction(async (tx) => {
+    const [snap, codeSnap] = await tx.getAll(parcelRef, codeRef);
+    if (!snap.exists) throw new HttpsError("not-found", "Parcel not found.");
+    const parcel = snap.data();
+
+    const isParty = [parcel.userId, parcel.riderId].includes(uid);
+    if (!isStaff && parcel.riderId !== uid) {
+      throw new HttpsError("permission-denied", "Not authorized to update this parcel.");
+    }
+    if (["Pending", "Canceled"].includes(parcel.status)) {
+      throw new HttpsError("failed-precondition", `Parcel is ${parcel.status}.`);
+    }
+    if (parcel.status === "Delivered" && status !== "Delivered") {
+      throw new HttpsError("failed-precondition", "Parcel is already delivered.");
+    }
+    const isNews = parcel.status !== "Delivered";
+    if (isNews && (parcel.history || []).length >= MAX_HISTORY) {
+      throw new HttpsError("resource-exhausted", "Too many updates.");
+    }
+
+    // The rider proves the delivery with the receiver's code. Staff who are not
+    // part of the parcel answer for it themselves.
+    if (status === "Delivered" && isNews && !(isStaff && !isParty)) {
+      const { code: expected, tries = 0 } = codeSnap.data() || {};
+      if (tries >= MAX_CODE_TRIES) return { refused: "locked" };
+      if (!expected || code !== expected) {
+        // Returned, not thrown: throwing would undo the count.
+        if (expected) tx.update(codeRef, { tries: tries + 1 });
+        return { refused: "code" };
+      }
+    }
+
+    const updates = { status };
+    if (place) updates.currentLocation = place;
+    if (isNews) updates.history = event(`${status} ${place}`.trim(), uid);
+
+    const credits = new Map();
+    if (status === "Delivered" && isStaff && !isParty) {
+      const due = owes(parcel);
+      if (due.cod) {
+        credits.set(parcel.userId, parcel.cod);
+        updates.isCodPaid = true;
+      }
+      if (due.rider) {
+        credits.set(parcel.riderId, (credits.get(parcel.riderId) || 0) + parcel.deliveryCharge);
+        updates.riderPaid = true;
+      }
+    }
+    for (const [userId, amount] of credits) {
+      tx.update(users.doc(userId), { balance: FieldValue.increment(amount) });
+    }
+    tx.update(parcelRef, { ...updates, forStaff: needsStaff({ ...parcel, ...updates }) });
+    return { settled: credits.size > 0 };
+  });
+
+  if (result.refused === "locked") throw refuse("resource-exhausted", "locked", "Too many wrong codes. Staff must confirm.");
+  if (result.refused) throw refuse("permission-denied", "code", "Wrong delivery code.");
+  return { ok: true, status, settled: result.settled };
+});
+
+// Open to anonymous sessions and parcel IDs are only six digits, so assume
+// anyone can enumerate this: return nothing that identifies a person.
+exports.getParcelTrackingPublic = onCall(async (request) => {
+  requireSignedIn(request);
+  const parcelId = requireText(request.data, "parcelId", 20);
+  const found = await parcels.where("parcelId", "==", parcelId).limit(1).get();
+  if (found.empty) throw refuse("not-found", "none", "No parcel with this tracking number.");
+
+  const p = found.docs[0].data();
+  return {
+    parcelId: p.parcelId,
+    parcelCat: p.parcelCat,
+    status: p.status,
+    currentLocation: p.currentLocation || null,
+    deliveryDistrict: p.deliveryDistrict || null,
+    history: (p.history || []).map(({ location, at }) => ({
+      // Imported legacy entries read "Rider Assigned: <name> (<phone>)".
+      location: location.startsWith("Rider Assigned") ? "Rider Assigned" : location,
+      at: at.toMillis(),
+    })).reverse(),
+  };
+});

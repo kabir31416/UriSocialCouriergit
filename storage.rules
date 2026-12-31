@@ -1,0 +1,9 @@
+rules_version = '2';
+
+// ID card photos. Only Cloud Functions read and write them (functions/kyc.js),
+// which check who asks and keep a record.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}

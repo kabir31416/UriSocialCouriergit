@@ -1,11 +1,11 @@
 rules_version = '2';
 
 // WARNING: not compatible with the legacy Android app in app/. See
-// docs/PHASE1_FOUNDATION.md before deploying to a project it still uses.
+// docs/FIREBASE_BACKEND.md before deploying to a project it still uses.
 //
 // Rules cannot hide individual fields, so documents holding names, phones or
 // addresses are readable only by the people involved and staff. Everyone else
-// goes through callables in functions/index.js that return redacted views.
+// goes through callables in functions/ that return redacted views.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -26,83 +26,66 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isStaff() || (isMember() && uid() == userId);
       allow list: if isStaff();
-      allow create: if isMember() && uid() == userId
-                    && request.resource.data.keys().hasOnly(
-                         ['userId', 'name', 'dob', 'nid', 'phone', 'email',
-                          'balance', 'status', 'isAdmin', 'fcmToken'])
-                    && request.resource.data.balance == 0
-                    && request.resource.data.status == 'pending'
-                    && request.resource.data.get('isAdmin', false) == false;
+      // Accounts are made by the register function: one per phone number and NID.
+      // Name, NID and birth date stay as they were when staff checked them.
       allow update: if (isMember() && uid() == userId
-                        && changed().hasOnly(['name', 'dob', 'address', 'photoUrl', 'fcmToken']))
+                        && changed().hasOnly(['address', 'photoUrl', 'fcmToken']))
                     || (isStaff() && uid() != userId
                         && changed().hasOnly(['status', 'pointId']));
     }
 
+    // Identity checks. Photos are in Storage and open only through kycPhotos.
+    match /Kyc/{userId} {
+      allow get: if isStaff() || (isMember() && uid() == userId);
+      allow list: if isStaff();
+    }
+
+    // Holds offers and tracking too. Every change goes through a callable.
     match /Parcels/{parcelId} {
-      function parcel() {
-        return get(/databases/$(database)/documents/Parcels/$(parcelId)).data;
-      }
-      function isParty(p) {
-        return isMember() && (p.userId == uid() || p.get('riderId', null) == uid());
-      }
+      allow read: if isStaff() || (isMember()
+                     && (resource.data.userId == uid() || resource.data.riderId == uid()));
+    }
 
-      allow read: if isStaff() || isParty(resource.data);
-      // Creation, rider acceptance, delivery and settlement: callables only.
-      allow update: if (isMember() && resource.data.userId == uid()
-                        && resource.data.status == 'Pending'
-                        && changed().hasOnly(['receiverName', 'receiverMobile',
-                                              'deliveryAddress', 'note']))
-                    || (isStaff()
-                        && changed().hasOnly(['status', 'riderId', 'riderName', 'riderMobile'])
-                        && resource.data.status != 'Delivered'
-                        && request.resource.data.status in ['Pending', 'Approved', 'Canceled']);
-
-      match /TrackingHistory/{eventId} {
-        allow read: if isStaff() || isParty(parcel());
-      }
-
-      // Document ID is the requester's UID, so each rider gets one request.
-      match /DeliveryRequests/{requesterId} {
-        allow read: if isStaff()
-                    || (isMember() && (requesterId == uid() || parcel().userId == uid()));
-        allow create: if isMember() && requesterId == uid()
-                      && request.resource.data.keys().hasOnly(
-                           ['requesterId', 'status', 'timestamp', 'proposedCharge'])
-                      && request.resource.data.requesterId == uid()
-                      && request.resource.data.status == 'pending'
-                      && request.resource.data.timestamp == request.time
-                      && (!('proposedCharge' in request.resource.data)
-                          || (request.resource.data.proposedCharge is number
-                              && request.resource.data.proposedCharge >= 0))
-                      && parcel().parcelCat == 'H2h'
-                      && parcel().status == 'Pending'
-                      && parcel().riderId == null
-                      && parcel().userId != uid();
-      }
+    // The sender passes the code on to the receiver. The rider must not see it.
+    match /DeliveryCodes/{parcelId} {
+      allow read: if isMember() && resource.data.userId == uid();
     }
 
     match /Chats/{chatId} {
-      function inChat(c) {
-        return isMember() && (c.user1 == uid() || c.user2 == uid());
-      }
+      function inChat(c) { return isMember() && uid() in c.members; }
       function chat() {
         return get(/databases/$(database)/documents/Chats/$(chatId)).data;
       }
+      function other() {
+        return resource.data.members[0] == uid() ? resource.data.members[1] : resource.data.members[0];
+      }
+      function changedIn(field) {
+        return request.resource.data[field].diff(resource.data[field]).affectedKeys();
+      }
 
+      // Opened by the openChat function, which knows who may talk to whom.
       allow read: if inChat(resource.data);
-      allow create: if inChat(request.resource.data)
-                    && request.resource.data.user1 != request.resource.data.user2;
       allow update: if inChat(resource.data)
-                    && changed().hasOnly(['lastMessage', 'lastTimestamp',
-                                          'unread_user1', 'unread_user2']);
+                    && changed().hasOnly(['lastMessage', 'lastSender', 'lastTimestamp', 'unread', 'cleared'])
+                    && changedIn('cleared').hasOnly([uid()])
+                    && (!changed().hasAny(['lastMessage', 'lastSender', 'lastTimestamp'])
+                        || (request.resource.data.lastSender == uid()
+                            && request.resource.data.lastMessage is string
+                            && request.resource.data.lastMessage.size() <= 2000
+                            && request.resource.data.lastTimestamp == request.time
+                            && !exists(/databases/$(database)/documents/Blocked/$(other())/users/$(uid()))));
 
       match /Messages/{messageId} {
         allow read: if inChat(chat());
         allow create: if inChat(chat())
+                      && request.resource.data.keys().hasOnly(['senderId', 'receiverId', 'message', 'timestamp'])
+                      && request.resource.data.message is string
+                      && request.resource.data.message.size() > 0
+                      && request.resource.data.message.size() <= 2000
+                      && request.resource.data.timestamp == request.time
                       && request.resource.data.senderId == uid()
                       && request.resource.data.receiverId != uid()
-                      && request.resource.data.receiverId in [chat().user1, chat().user2]
+                      && request.resource.data.receiverId in chat().members
                       && !exists(/databases/$(database)/documents/Blocked/$(request.resource.data.receiverId)/users/$(uid()));
       }
       match /typingStatus/{typingUid} {
@@ -112,21 +95,23 @@ service cloud.firestore {
     }
 
     match /Blocked/{blockerUid}/users/{blockedUid} {
-      allow read: if isMember() && uid() in [blockerUid, blockedUid];
+      allow get: if isMember() && uid() in [blockerUid, blockedUid];
+      allow list: if isMember() && uid() == blockerUid;
       allow create, delete: if isMember() && uid() == blockerUid;
     }
 
     match /Reports/{reportId} {
       allow read: if isStaff();
-      allow create: if isMember() && request.resource.data.reporterId == uid();
+      allow create: if isMember() && request.resource.data.reporterId == uid()
+                    && request.resource.data.keys().hasOnly(
+                         ['reporterId', 'reportedUserId', 'chatId', 'reason', 'timestamp'])
+                    && request.resource.data.reason is string
+                    && request.resource.data.reason.size() <= 100;
     }
 
-    // Riders publish their phone here on purpose, so senders can contact them.
+    // Posted by the addRoute function, which checks the rider's identity.
     match /Routes/{routeId} {
       allow read: if isMember();
-      allow create: if isMember() && request.resource.data.userId == uid();
-      allow update: if isMember() && resource.data.userId == uid()
-                    && request.resource.data.userId == uid();
       allow delete: if isStaff() || (isMember() && resource.data.userId == uid());
     }
 

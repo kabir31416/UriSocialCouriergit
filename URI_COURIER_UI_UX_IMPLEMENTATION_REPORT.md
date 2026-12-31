@@ -8,12 +8,13 @@
 
 - The whole app has been redesigned around five tabs, in Bangla with an English
   switch. The logo, brand colours, skyline and rider picture are the originals.
-- Every screen works from end to end **on sample data**. Firebase is not
-  connected, so nothing is saved after the app closes.
+- Every screen works from end to end, on sample data or on Firebase. So far the
+  Firebase version has run only on local emulators: a separate test project
+  still has to be created (`docs/FIREBASE_SETUP_BN.md`).
 - All automated checks pass, and the Android and iOS bundles build. **It has not
   been run on a real phone.** That is the most important check left.
 - It cannot be released yet. Section 7 lists what the server must provide
-  first. Codes at pickup and delivery, and cancelling a parcel, matter most.
+  first. SMS codes, and cancelling a parcel, matter most.
 
 ![Eight of the new screens](docs/ui-rebuild-screens.png)
 
@@ -126,7 +127,7 @@ These are in the app but use a stand-in, and must not go live as they are.
 | --- | --- |
 | All data | Sample data in memory |
 | Login | Accepts any well-formed details |
-| Sign up and delivery codes | Always `1234`. No SMS is sent |
+| Sign up and delivery codes | Always `1234` on sample data. On Firebase, sign up has no code yet, and the sender sees the delivery code and passes it on. No SMS is sent |
 | Identity check | Photos stay on the phone and staff see drawn samples. The code comes from the app |
 | "Forgot password" | Opens the help page |
 | Delete account | Opens an email to URI |
@@ -139,27 +140,34 @@ them would mislead people:
   seller tools (R24)
 - Parcel photos, live location and bKash payment
 
-## 7. What the backend must provide
+## 7. The backend
+
+Done in `functions/`, `firestore.rules` and `storage.rules`, and described in
+`docs/FIREBASE_BACKEND.md`:
+
+- One account for each phone number, email and NID; login by phone number
+- Identity checks: private photos, a code chosen by the server, a record of who
+  opened which photo, and no checking oneself
+- Offers, trips and chats with a sender are refused without an approved identity
+- A delivery code that only the sender can see, with five tries for the rider
+- Declining an offer, staff editing the receiver, linking an assigned rider
+- Withdrawals held back until staff decide
+
+Still needed:
 
 | Priority | Needed | Why |
 | --- | --- | --- |
-| Before launch | Delivery and pickup codes checked by the server | The rider can otherwise mark anything delivered |
-| Before launch | Identity checks: private photo storage, one account per NID, a code chosen by the server, a log of who opened which photo, and a rule that staff cannot approve themselves | Otherwise the check mark means nothing, and ID photos could leak |
-| Before launch | Refuse offers and trips from people without an approved identity (`sendRequest`, trips), and riders assigned by staff who have none | The app blocks its own buttons, but only the server can enforce the rule |
-| Before launch | SMS code for sign up and password reset | Phone numbers are not verified |
+| Before launch | An SMS gateway | Phone numbers are not confirmed, so someone could register another person's number. The receiver should also get the delivery code directly |
+| Before launch | Password reset | Someone who forgets the password has to contact URI |
 | Before launch | Let a sender cancel, and close a request that was posted again | The app can only point to customer care |
-| Before launch | Save value, second phone number and lot in `createParcel` | They are typed but would be lost |
-| Before launch | Login by mobile number | The server cannot look up an account by phone |
-| Before launch | A way to open a chat with the sender of an open request | The list rightly hides who the sender is, so the app cannot start the chat |
-| Before launch | Hold money back when a withdrawal is requested | The server compares each request with the full balance, so the same money can be requested twice. The app now holds it back, but the server must too |
-| Before launch | Decline an offer | There is no function for it |
-| Before launch | Let staff edit receiver details | The rules allow only the sender |
+| Before launch | App Check | Sign up and login are open to automated abuse |
+| Before launch | A plan for moving the old app's data | Tracking history is stored differently now |
 | Decision | How long ID photos are kept, and who may open them | People must be told before they agree. Ask a lawyer about the current data protection rules |
 | Decision | Whether the 1% charge is real | The server does not apply it |
 | Decision | How URI collects the ৳100 and the rider's charge | Neither is collected today |
+| Soon | Push notifications | The server part exists, but the app does not register for them |
+| Soon | A code at pickup | Only the delivery has one |
 | Soon | A staff page for chat reports | Reports are stored, but there is no page to read them |
-| Soon | Link an assigned rider to their account | The rider cannot see the job or be paid |
-| Soon | Tracking without login | `getParcelTrackingPublic` requires it, so receivers without an account cannot track |
 
 ## 8. Test results
 
@@ -169,8 +177,10 @@ Run on the final version of the code.
 | --- | --- |
 | TypeScript and lint | No errors |
 | Unit tests (`npm test`) | 16 of 16 passed |
-| Complete user journeys in a browser | 17 of 17 passed |
-| Android and iOS JavaScript bundles | Both build: 3.8 MB and 3.4 MB |
+| Complete user journeys in a browser, sample data | 17 of 17 passed |
+| Backend security tests on emulators | 17 of 17 passed |
+| A whole delivery on emulators, with a sender, a rider and staff at the same time | Passed |
+| Android and iOS JavaScript bundles | Both build, with and without Firebase |
 | Accessibility, 23 pages | Every button and field has a name, buttons are at least 44 px, text contrast is at least 4.5:1 |
 | Text enlarged 1.5 times, 23 pages | Nothing cut off |
 | Screen widths 320, 360, 412 and 834 | No page is wider than the screen |
@@ -188,6 +198,7 @@ An animation library that added 0.9 MB to the Android bundle was also taken out.
 **Not tested**, because this environment has no phone or emulator:
 
 - Any real Android or iOS device
+- A real Firebase project: deploying, database indexes and speed
 - The camera for scanning and for the identity check, the phone's date picker, and calls or email
 - The on-screen keyboard, screen readers and swipe gestures
 - Speed on a low-cost phone (R31), above all the moving banner
@@ -200,12 +211,11 @@ An animation library that added 0.9 MB to the Android bundle was also taken out.
    and thanas. They were typed in, not taken from an official list.
 3. Store release still needs a package name, signing keys and build settings
    (R12).
-4. The store redraws every open screen on each change (R28). This is fine for
-   sample data and should change when Firebase is connected.
+4. The store redraws every open screen on each change (R28). This still holds
+   with Firebase and should be measured on a low-cost phone.
 5. Crash reports (R32) and automatic checks on every push (R33) are not set up.
 
 ## Next step
 
-Connect a separate development Firebase project, starting with login, booking and
-offers. Each action in `src/data/store.tsx` stands for one server call, so the
-screens should need little change.
+Create the test project with `docs/FIREBASE_SETUP_BN.md`, then try the app on a
+real phone with two accounts and one staff member.

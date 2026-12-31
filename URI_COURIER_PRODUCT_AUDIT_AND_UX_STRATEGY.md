@@ -118,7 +118,7 @@ flowchart LR
     L["Original Android app"] --> P[("Live Firebase project")]
 ```
 
-The new backend must not be deployed to the live project while the original app is still used, because it blocks things that app depends on (Confirmed in `docs/PHASE1_FOUNDATION.md`).
+The new backend must not be deployed to the live project while the original app is still used, because it blocks things that app depends on (Confirmed in `docs/FIREBASE_BACKEND.md`).
 
 ### 3.2 Mobile app facts
 
