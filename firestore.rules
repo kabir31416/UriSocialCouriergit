@@ -1,7 +1,7 @@
 rules_version = '2';
 
-// WARNING: not compatible with the legacy Android app in app/. See
-// docs/FIREBASE_BACKEND.md before deploying to a project it still uses.
+// Replaces the rules the old Android app in app/ relied on. See
+// docs/FIREBASE_BACKEND.md before the first deploy.
 //
 // Rules cannot hide individual fields, so documents holding names, phones or
 // addresses are readable only by the people involved and staff. Everyone else

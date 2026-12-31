@@ -9,7 +9,7 @@
 - The whole app has been redesigned around five tabs, in Bangla with an English
   switch. The logo, brand colours, skyline and rider picture are the originals.
 - Every screen works from end to end, on sample data or on Firebase. So far the
-  Firebase version has run only on local emulators: a separate test project
+  Firebase version has run only on local emulators: the Firebase project
   still has to be created (`docs/FIREBASE_SETUP_BN.md`).
 - All automated checks pass, and the Android and iOS bundles build. **It has not
   been run on a real phone.** That is the most important check left.
@@ -217,5 +217,5 @@ An animation library that added 0.9 MB to the Android bundle was also taken out.
 
 ## Next step
 
-Create the test project with `docs/FIREBASE_SETUP_BN.md`, then try the app on a
+Set up the Firebase project with `docs/FIREBASE_SETUP_BN.md`, then try the app on a
 real phone with two accounts and one staff member.

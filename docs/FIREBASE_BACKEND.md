@@ -1,12 +1,13 @@
 # Firebase backend
 
-> **Never deploy this to `projecturi-00360` while the old Android app is in
-> use.** The rules block things that app depends on. `functions/scripts/not-live.js`
-> runs before every deploy and refuses that project. Develop on a separate
-> project, then release the new apps and retire the old one at the same time.
+> The project is `projecturi-00360`, which the old Android app used until it was
+> retired. Deploying replaces that project's rules, so an old app still installed
+> on a phone stops working. The rules used until now are not in this repository:
+> save a copy, and export the data, before the first deploy.
 >
-> The live project's current rules are not in this repository. Save a copy
-> from the Firebase Console before replacing them.
+> The old app wrote `users.balance` from the phone, so old balances cannot be
+> trusted, and `requestWithdrawal` would accept them. Check or clear them before
+> anyone can log in to the new app.
 
 The shared backend of `uri-courier-mobile` (Expo) and `uri-courier-admin-web`
 (Next.js). Setting up a project, step by step in Bangla: `FIREBASE_SETUP_BN.md`.

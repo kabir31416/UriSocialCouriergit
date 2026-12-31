@@ -11,24 +11,15 @@
         "firebase-debug.*.log",
         "*.local",
         "test"
-      ],
-      "predeploy": [
-        "node functions/scripts/not-live.js"
       ]
     }
   ],
   "firestore": {
     "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json",
-    "predeploy": [
-      "node functions/scripts/not-live.js"
-    ]
+    "indexes": "firestore.indexes.json"
   },
   "storage": {
-    "rules": "storage.rules",
-    "predeploy": [
-      "node functions/scripts/not-live.js"
-    ]
+    "rules": "storage.rules"
   },
   "emulators": {
     "auth": {
