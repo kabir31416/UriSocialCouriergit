@@ -5,27 +5,22 @@
 
 ## ক. ব্রাউজারে
 
-1. **Location দেখুন।** <https://console.cloud.google.com/firestore/databases?project=projecturi-00360>
-   পাতায় `(default)` ডেটাবেজের পাশে Location লেখা আছে। `asia-south1` হলে সবচেয়ে ভালো। অন্য কিছু হলে
-   আগে জানান। তৈরি হওয়া ডেটাবেজের Location বদলানো যায় না।
-2. **পুরোনো নিয়মের কপি রাখুন।** [Firebase Console](https://console.firebase.google.com/project/projecturi-00360)
-   থেকে **Firestore Database > Rules** এর পুরো লেখাটা একটা ফাইলে রাখুন। **Storage > Rules** থাকলে
-   সেটাও।
-3. **ডেটার ব্যাকআপ নিন।** Google Cloud Console-এ **Firestore > Import/Export > Export**।
-4. **পুরোনো ব্যালেন্স দেখুন।** পুরোনো অ্যাপে ব্যালেন্স ফোন থেকেই লেখা যেত, তাই সেগুলো ভুল হতে পারে।
-   নতুন অ্যাপে ওই টাকা তোলার আবেদন করা যাবে। deploy করার আগে ঠিক করুন কোনটা থাকবে।
-5. **Blaze** প্ল্যান চালু আছে কি না দেখুন (বাম পাশের নিচে)। না থাকলে **Upgrade**, কার্ড লাগবে।
+1. **Blaze** প্ল্যান চালু আছে কি না দেখুন (বাম পাশের নিচে)। না থাকলে **Upgrade**, কার্ড লাগবে।
    **Budget alert** ৫ ডলারে দিন। এটা শুধু জানায়, খরচ বন্ধ করে না।
-6. **Authentication > Sign-in method** এ **Email/Password** আর **Anonymous** দুটোই চালু করুন।
+2. **Authentication > Sign-in method** এ **Email/Password** আর **Anonymous** দুটোই চালু করুন।
    Anonymous লাগে ওয়েবসাইটে লগইন ছাড়া ট্র্যাক করতে।
-7. **Storage** চালু না থাকলে **Get started**। Location **asia-south1**।
-8. **Project settings (চাকা) > General > Your apps > Add app > Web (`</>`)**। যেকোনো নাম দিন।
+3. **Storage** চালু না থাকলে **Get started**। Location **asia-south1**।
+4. **Project settings (চাকা) > General > Your apps > Add app > Web (`</>`)**। যেকোনো নাম দিন।
    `firebaseConfig` থেকে `apiKey`, `authDomain`, `projectId`, `appId` রাখুন। এগুলো গোপন না।
    **Service account key কাউকে দেবেন না, চ্যাটেও না।**
+5. **পুরোনো টেস্ট অ্যাকাউন্ট মুছুন।** **Authentication > Users** এ সব বেছে **Delete**। না মুছলে ওই
+   ইমেইল দিয়ে নতুন অ্যাপে অ্যাকাউন্ট খোলা যাবে না।
 
 ## খ. কম্পিউটারে (একবার)
 
-ক অংশ শেষ না করে এটা চালাবেন না। Node.js 22 লাগবে (<https://nodejs.org>)। তারপর টার্মিনালে:
+Node.js 22 লাগবে (<https://nodejs.org>)। টার্মিনালে একটা একটা করে চালান।
+
+**১. কোড নামান ও লগইন করুন**
 
 ```bash
 git clone https://github.com/kabir31416/UriSocialCouriergit
@@ -33,10 +28,29 @@ cd UriSocialCouriergit
 git checkout claude/wizardly-hopper-n10xnj
 npm --prefix functions install
 npx firebase-tools@14 login
+```
+
+**২. পুরোনো টেস্ট ডেটাবেজ মুছে Mumbai-তে নতুন করে খুলুন**
+
+পুরোনো অ্যাপের সব ডেটা টেস্টের ছিল। মোছার পর আর ফেরানো যায় না, তাই কিছু রাখতে চাইলে আগে কপি নিন।
+
+```bash
+npx firebase-tools@14 firestore:databases:delete "(default)" --project projecturi-00360
+```
+
+অন্তত ৫ মিনিট অপেক্ষা করুন, একই নামে আবার খুলতে এটা লাগে। তারপর:
+
+```bash
+npx firebase-tools@14 firestore:databases:create "(default)" --location asia-south1 --project projecturi-00360
+```
+
+**৩. সার্ভারের কোড আর নিয়ম তুলুন**
+
+```bash
 npx firebase-tools@14 deploy --project projecturi-00360
 ```
 
-- `WEB_API_KEY` চাইলে ৮ নম্বর ধাপের `apiKey` দিন।
+- `WEB_API_KEY` চাইলে ক অংশের ৪ নম্বর ধাপের `apiKey` দিন।
 - `sendChatNotification(us-central1)` মুছবে কি না জিজ্ঞেস করলে `y` দিন। ওটা পুরোনো অ্যাপের, নতুনটা
   Mumbai-তে বসবে। অন্য কোনো নাম দেখালে `N` দিয়ে আগে জানান।
 - পুরোনো build কত দিন রাখবে জিজ্ঞেস করলে Enter চাপুন।

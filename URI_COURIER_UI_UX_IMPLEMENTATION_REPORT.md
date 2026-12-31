@@ -10,7 +10,7 @@
   switch. The logo, brand colours, skyline and rider picture are the originals.
 - Every screen works from end to end, on sample data or on Firebase. So far the
   Firebase version has run only on local emulators: the Firebase project
-  still has to be created (`docs/FIREBASE_SETUP_BN.md`).
+  still has to be set up (`docs/FIREBASE_SETUP_BN.md`).
 - All automated checks pass, and the Android and iOS bundles build. **It has not
   been run on a real phone.** That is the most important check left.
 - It cannot be released yet. Section 7 lists what the server must provide

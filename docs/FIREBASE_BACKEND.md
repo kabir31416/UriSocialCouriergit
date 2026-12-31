@@ -2,12 +2,8 @@
 
 > The project is `projecturi-00360`, which the old Android app used until it was
 > retired. Deploying replaces that project's rules, so an old app still installed
-> on a phone stops working. The rules used until now are not in this repository:
-> save a copy, and export the data, before the first deploy.
->
-> The old app wrote `users.balance` from the phone, so old balances cannot be
-> trusted, and `requestWithdrawal` would accept them. Check or clear them before
-> anyone can log in to the new app.
+> on a phone stops working. Everything the old app stored was test data, so the
+> setup guide starts with an empty database in Mumbai.
 
 The shared backend of `uri-courier-mobile` (Expo) and `uri-courier-admin-web`
 (Next.js). Setting up a project, step by step in Bangla: `FIREBASE_SETUP_BN.md`.
