@@ -52,9 +52,9 @@ appears wherever a parcel does.
   Photos come from the camera only, not the gallery. **Carrying requires an
   approved check**: offers, trips and chats with the sender of an open request
   stay closed until then. Sending does not need it.
-- **Softer surfaces, four shortcuts on Home, and Kohinoor Bangla.** iPhones
-  include that font. Android shows Hind Siliguri, from the same foundry, until
-  URI has a licence and the files (`src/fonts.ts`).
+- **A later visual upgrade** changed the look of every screen and the fonts. See
+  [URI_COURIER_VISUAL_UPGRADE_REPORT.md](URI_COURIER_VISUAL_UPGRADE_REPORT.md)
+  and [URI_COURIER_DESIGN_SYSTEM.md](URI_COURIER_DESIGN_SYSTEM.md).
 
 **Three faults were fixed along the way:**
 
