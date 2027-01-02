@@ -2,7 +2,7 @@ const { randomInt } = require("node:crypto");
 const { FieldPath, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const {
-  db, users, parcels, identities, STAFF, refuse, requireSignedIn, requireMember, requireRole,
+  db, users, parcels, identities, lives, STAFF, refuse, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
   requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
 } = require("./lib");
 
@@ -31,14 +31,29 @@ function needsStaff(p) {
   return p.status !== "Delivered" || owes(p).cod || owes(p).rider;
 }
 
-/** Reads the parcel, applies what `change` returns, and keeps `forStaff` right. */
+/** True while the sender may watch the rider on the map: from collecting the parcel until handing it over. */
+const isLive = (p) => !!p.riderId && ["Picked Up", "Sent To", "Return To"].includes(p.status);
+
+/** Saves changes, with what follows from them: who has work to do, which hub it concerns, and the live location. */
+function saveParcel(tx, ref, before, updates) {
+  const after = { ...before, ...updates };
+  tx.update(ref, { ...updates, forStaff: needsStaff(after), hub: hubOf(after) });
+  const live = lives.doc(ref.id);
+  if (!isLive(after)) {
+    // Nobody needs to know where the rider was once the parcel has arrived.
+    if (isLive(before)) tx.delete(live);
+  } else if (!isLive(before) || before.riderId !== after.riderId) {
+    tx.set(live, { userId: after.userId, riderId: after.riderId });
+  }
+}
+
+/** Reads the parcel and applies what `change` returns. */
 const changeParcel = (docId, change) =>
   db.runTransaction(async (tx) => {
     const ref = parcels.doc(docId);
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Parcel not found.");
-    const updates = await change(snap.data(), tx);
-    tx.update(ref, { ...updates, forStaff: needsStaff({ ...snap.data(), ...updates }) });
+    saveParcel(tx, ref, snap.data(), await change(snap.data(), tx));
   });
 
 exports.createParcel = onCall(async (request) => {
@@ -81,6 +96,7 @@ exports.createParcel = onCall(async (request) => {
     parcel.parcelValue = requireAmount({ value: data.parcelValue ?? 0 }, "value");
   }
   parcel.forStaff = needsStaff(parcel);
+  parcel.hub = hubOf(parcel);
 
   const ref = parcels.doc();
   await db.runTransaction(async (tx) => {
@@ -211,6 +227,7 @@ exports.editReceiver = onCall(async (request) => {
   const isStaff = STAFF.includes(request.auth.token.role);
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
     if (!isStaff && p.userId !== uid) throw new HttpsError("permission-denied", "Only the sender can do this.");
+    if (p.userId !== uid) requireDesk(request, p);
     const open = isStaff ? !["Delivered", "Canceled"].includes(p.status) : p.status === "Pending";
     if (!open) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     return updates;
@@ -226,6 +243,7 @@ exports.setParcelStatus = onCall(async (request) => {
     throw new HttpsError("invalid-argument", "status must be Pending, Approved or Canceled.");
   }
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    requireDesk(request, p);
     if (p.status === "Delivered") throw new HttpsError("failed-precondition", "Parcel is already delivered.");
     // A hand to hand parcel that is pending again needs a new rider.
     const reopens = status === "Pending" && p.parcelCat === "H2h";
@@ -242,6 +260,7 @@ exports.assignRider = onCall(async (request) => {
   const account = (await users.where("phone", "==", riderMobile).limit(1).get()).docs[0];
   const linked = account && isApproved(await identities.doc(account.id).get()) ? account.id : null;
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    requireDesk(request, p);
     if (["Delivered", "Canceled"].includes(p.status)) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     if (linked && linked === p.userId) throw new HttpsError("failed-precondition", "The sender cannot be the rider.");
     return {
@@ -251,6 +270,27 @@ exports.assignRider = onCall(async (request) => {
     };
   });
   return { ok: true, linked: linked !== null };
+});
+
+/** A branch manager answers only for their own hub. A parcel that turns up there can always be received. */
+function requireOwnDesk(request, p, status, place) {
+  const { role, hub } = request.auth.token;
+  if (role === "admin") return;
+  if (!(status === "Received In" && place === hub && p.status !== "Delivered")) requireDesk(request, p);
+  const allowed = { "Picked Up": place === `From ${hub}`, "Received In": place === hub, "Sent To": place !== hub, Delivered: !place || place === `At ${hub}`, "Return To": !place };
+  if (!allowed[status]) throw refuse("permission-denied", "hub", "This is not your hub.");
+}
+
+/**
+ * Finds a parcel by its number for staff. Branch managers cannot read parcels
+ * of other hubs, but one may arrive at their desk by mistake.
+ */
+exports.findParcel = onCall(async (request) => {
+  requireRole(request, STAFF);
+  const found = await parcels.where("parcelId", "==", requireText(request.data, "parcelId", 20)).limit(1).get();
+  if (found.empty) throw refuse("not-found", "none", "No parcel with this number.");
+  const { status, hub } = found.docs[0].data();
+  return { id: found.docs[0].id, status, hub: hub ?? null };
 });
 
 // Riders can report progress, including delivery, but wallets move only when
@@ -278,6 +318,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
     if (!isStaff && parcel.riderId !== uid) {
       throw new HttpsError("permission-denied", "Not authorized to update this parcel.");
     }
+    if (parcel.riderId !== uid) requireOwnDesk(request, parcel, status, place);
     if (["Pending", "Canceled"].includes(parcel.status)) {
       throw new HttpsError("failed-precondition", `Parcel is ${parcel.status}.`);
     }
@@ -320,7 +361,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
     for (const [userId, amount] of credits) {
       tx.update(users.doc(userId), { balance: FieldValue.increment(amount) });
     }
-    tx.update(parcelRef, { ...updates, forStaff: needsStaff({ ...parcel, ...updates }) });
+    saveParcel(tx, parcelRef, parcel, updates);
     return { settled: credits.size > 0 };
   });
 

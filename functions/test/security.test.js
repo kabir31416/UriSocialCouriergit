@@ -2,28 +2,34 @@ const { test, before, beforeEach, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
+const { spawn } = require("node:child_process");
 const {
   initializeTestEnvironment, assertFails, assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const {
-  doc, collection, deleteDoc, getDoc, getDocs, increment, setDoc, updateDoc, query, where, limit, serverTimestamp, writeBatch,
+  doc, collection, deleteDoc, deleteField, getDoc, getDocs, increment, setDoc, updateDoc, query, where, limit, serverTimestamp, writeBatch,
 } = require("firebase/firestore");
 
 process.env.GCLOUD_PROJECT = "demo-uri";
-process.env.FIREBASE_CONFIG = JSON.stringify({ projectId: "demo-uri", storageBucket: "demo-uri.appspot.com" });
+process.env.FIREBASE_CONFIG = JSON.stringify({ projectId: "demo-uri" });
 process.env.WEB_API_KEY = "demo";
+process.env.MEDIA_URL = "http://127.0.0.1:8099/media";
+process.env.MEDIA_KEY = "m".repeat(64);
+process.env.PHOTO_KEY = "p".repeat(64);
 const fns = require("../index.js");
 const adminDb = require("firebase-admin/firestore").getFirestore();
 const adminAuth = require("firebase-admin/auth").getAuth();
-const bucket = require("firebase-admin/storage").getStorage().bucket();
 
 let env;
 const token = (role, provider = "password") => ({
-  ...(role && { role }), firebase: { sign_in_provider: provider },
+  ...(typeof role === "string" ? { role } : role), firebase: { sign_in_provider: provider },
 });
 const as = (uid, role, provider) => env.authenticatedContext(uid, token(role, provider)).firestore();
 const call = (name, uid, data, role, provider) =>
   fns[name].run({ auth: uid ? { uid, token: token(role, provider) } : undefined, data });
+/** A branch manager has a hub in the login too. */
+const manager = (hub) => ({ role: "branch_manager", hub });
 const denied = (promise, code, reason) =>
   assert.rejects(promise, (e) => e.code === code && (!reason || e.details?.reason === reason));
 const read = async (at) => (await adminDb.doc(at).get()).data();
@@ -43,14 +49,32 @@ const trip = {
   endDistrict: "Rajshahi", endUpazila: "Boalia", endAddress: "Station", maxWeight: 5,
 };
 
+// The real PHP of cpanel/media, in a folder laid out like a cPanel account.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "uri-media-"));
+const store = path.join(home, "uri-media-files");
+let php;
+async function startMedia() {
+  fs.mkdirSync(path.join(home, "public_html/media"), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, "../../cpanel/media/index.php"), path.join(home, "public_html/media/index.php"));
+  fs.writeFileSync(path.join(home, "uri-media-config.php"), `<?php return ['key' => '${process.env.MEDIA_KEY}'];`);
+  php = spawn("php", ["-S", "127.0.0.1:8099", "-t", path.join(home, "public_html")], { stdio: "ignore" });
+  await new Promise((ok, no) => { php.once("error", () => no(new Error("The tests need PHP."))); php.once("spawn", ok); });
+  for (let i = 0; i < 50 && !(await fetch("http://127.0.0.1:8099/media/").catch(() => null)); i++) await new Promise((next) => setTimeout(next, 50));
+}
+const kept = (folder) => (fs.existsSync(path.join(store, folder)) ? fs.readdirSync(path.join(store, folder), { recursive: true }).filter((f) => f.endsWith(".bin")) : []);
+
 before(async () => {
+  await startMedia();
   env = await initializeTestEnvironment({
     projectId: "demo-uri",
     firestore: { rules: fs.readFileSync(path.join(__dirname, "../../firestore.rules"), "utf8") },
-    storage: { rules: fs.readFileSync(path.join(__dirname, "../../storage.rules"), "utf8") },
   });
 });
-after(() => env.cleanup());
+after(async () => {
+  php.kill();
+  fs.rmSync(home, { recursive: true, force: true });
+  await env.cleanup();
+});
 beforeEach(async () => {
   await env.clearFirestore();
   const { users } = await adminAuth.listUsers();
@@ -118,7 +142,12 @@ test("only admins give roles, and apps cannot make the first admin", async () =>
   await fns.grantFirstAdmin.run({ params: { uid } });
   assert.equal((await adminAuth.getUser(uid)).customClaims.role, "admin");
   assert.equal((await read(`users/${uid}`)).role, "admin");
+  await denied(call("setUserRole", "staff", { targetUid: uid, role: "branch_manager" }, "admin"), "invalid-argument");
+  await call("setUserRole", "staff", { targetUid: uid, role: "branch_manager", pointId: "Dhaka Hub" }, "admin");
+  assert.deepEqual((await adminAuth.getUser(uid)).customClaims, { role: "branch_manager", hub: "Dhaka Hub" });
+  assert.equal((await read(`users/${uid}`)).pointId, "Dhaka Hub");
   await call("setUserRole", "staff", { targetUid: uid, role: null }, "admin");
+  assert.equal((await adminAuth.getUser(uid)).customClaims.hub, undefined);
   assert.equal((await adminAuth.getUser(uid)).customClaims.role, undefined);
 });
 
@@ -139,27 +168,58 @@ test("the identity check: server's code, private photos, no self-approval", asyn
 
   await assertFails(updateDoc(doc(as("other"), "Kyc/other"), { status: "approved" }));
   await assertFails(getDoc(doc(as("rider"), "Kyc/other")));
-  await assertFails(env.authenticatedContext("other", token()).storage().ref(`${sent.folder}/front.jpg`).getMetadata());
-  await assertFails(env.authenticatedContext("staff", token("admin")).storage().ref(`${sent.folder}/front.jpg`).getMetadata());
+  await assertFails(getDoc(doc(as("staff", manager("Dhaka Hub")), "Kyc/other")));
 
   await denied(call("kycPhotos", "rider", { targetUid: "other" }), "permission-denied");
   await denied(call("reviewKyc", "rider", { targetUid: "other" }), "permission-denied");
   await denied(call("reviewKyc", "other", { targetUid: "other" }, "admin"), "permission-denied");
-  const photos = await call("kycPhotos", "staff", { targetUid: "other" }, "branch_manager");
+  await denied(call("kycPhotos", "staff", { targetUid: "other" }, manager("Dhaka Hub")), "permission-denied");
+  const photos = await call("kycPhotos", "staff", { targetUid: "other" }, "admin");
   assert.equal(photos.selfie, `data:image/jpeg;base64,${jpeg}`);
   const views = await adminDb.collection("KycViews").get();
   assert.deepEqual(views.docs.map((d) => [d.data().staffId, d.data().personId]), [["staff", "other"]]);
 
   // Rejected, sent again: the first photos are deleted.
-  await call("reviewKyc", "staff", { targetUid: "other", reason: "photo" }, "branch_manager");
-  await denied(call("reviewKyc", "staff", { targetUid: "other" }, "branch_manager"), "failed-precondition", "decided");
+  assert.equal(kept(sent.folder).length, 3);
+  await denied(call("reviewKyc", "staff", { targetUid: "other" }, manager("Dhaka Hub")), "permission-denied");
+  await call("reviewKyc", "staff", { targetUid: "other", reason: "photo" }, "admin");
+  await denied(call("reviewKyc", "staff", { targetUid: "other" }, "admin"), "failed-precondition", "decided");
   await call("startKyc", "other");
   await call("submitKyc", "other", form);
-  const [files] = await bucket.getFiles({ prefix: "kyc/other/" });
-  assert.equal(files.length, 3);
-  assert.ok(files.every((f) => !f.name.startsWith(sent.folder)));
-  await call("reviewKyc", "staff", { targetUid: "other" }, "branch_manager");
+  assert.equal(kept(sent.folder).length, 0);
+  assert.equal(kept("kyc/other").length, 3);
+  await call("reviewKyc", "staff", { targetUid: "other" }, "admin");
   assert.equal((await read("Kyc/other")).status, "approved");
+});
+
+test("photos on cPanel: encrypted, and only for signed requests", async () => {
+  const { savePhoto, readPhoto, removePhotos } = require("../media");
+  const { createHash, createHmac } = require("node:crypto");
+  const photo = Buffer.from("the text on a card");
+  await savePhoto("kyc/a/1/front", photo);
+  await savePhoto("kyc/b/1/front", photo);
+  const file = path.join(store, "kyc/a/1/front.bin");
+  assert.ok(!fs.readFileSync(file).includes("text on a card"));
+  assert.deepEqual(await readPhoto("kyc/a/1/front"), photo);
+
+  const ask = (action, at, { key = process.env.MEDIA_KEY, time = Math.floor(Date.now() / 1000), method = "POST", body = "" } = {}) => fetch("http://127.0.0.1:8099/media/", {
+    method, ...(method === "POST" && { body }), headers: {
+      "X-Uri-Action": action, "X-Uri-Path": at, "X-Uri-Time": String(time),
+      "X-Uri-Sign": createHmac("sha256", key).update([action, at, time, createHash("sha256").update("").digest("hex")].join("\n")).digest("hex"),
+    },
+  }).then((r) => r.status);
+  assert.equal(await ask("get", "kyc/a/1/front"), 200);
+  assert.equal(await ask("get", "kyc/a/1/front", { key: "wrong" }), 403);
+  assert.equal(await ask("get", "kyc/a/1/front", { time: Math.floor(Date.now() / 1000) - 600 }), 403);
+  assert.equal(await ask("put", "kyc/a/1/front", { body: "swapped" }), 403);
+  assert.equal(await ask("get", "kyc/a/1/front", { method: "GET" }), 403);
+  for (const at of ["../uri-media-config", "kyc/../../x", "/etc/passwd", "kyc/a.php", "", "kyc/a\n"]) assert.ok((await ask("get", at.trim() === at ? at : "kyc/a/")) >= 400, at);
+
+  // A photo moved to another person's place does not open.
+  fs.copyFileSync(file, path.join(store, "kyc/b/1/front.bin"));
+  await assert.rejects(readPhoto("kyc/b/1/front"));
+  await removePhotos("kyc/a/1");
+  await denied(readPhoto("kyc/a/1/front"), "not-found");
 });
 
 test("without an approved identity nobody can offer, post a trip or write to a sender", async () => {
@@ -192,7 +252,7 @@ test("strangers and anonymous visitors cannot read or list parcels", async () =>
     await assertFails(getDocs(query(collection(db, "Parcels"), where("parcelCat", "==", "H2h"), limit(5))));
   }
   await assertSucceeds(getDocs(query(collection(as("sender"), "Parcels"), where("userId", "==", "sender"))));
-  await assertSucceeds(getDocs(query(collection(as("staff", "branch_manager"), "Parcels"), limit(50))));
+  await assertSucceeds(getDocs(query(collection(as("staff", "admin"), "Parcels"), limit(50))));
 });
 
 test("marketplace and public tracking expose no contact details", async () => {
@@ -261,7 +321,7 @@ test("the rider needs the receiver's code, which only the sender can see", async
   await call("confirmDeliveryAndSettle", "rider", { ...deliver, status: "Picked Up" });
   await denied(call("confirmDeliveryAndSettle", "rider", deliver), "permission-denied", "code");
   // A rider who is also staff cannot skip it.
-  await denied(call("confirmDeliveryAndSettle", "rider", deliver, "branch_manager"), "permission-denied", "code");
+  await denied(call("confirmDeliveryAndSettle", "rider", deliver, "admin"), "permission-denied", "code");
   const wrong = code === "1000" ? "1001" : "1000";
   for (let i = 0; i < 3; i++) await denied(call("confirmDeliveryAndSettle", "rider", { ...deliver, code: wrong }), "permission-denied", "code");
   await denied(call("confirmDeliveryAndSettle", "rider", { ...deliver, code }), "resource-exhausted", "locked");
@@ -273,7 +333,7 @@ test("a rider can deliver but only uninvolved staff settle, exactly once", async
   const deliver = { parcelDocId: id, status: "Delivered", code: await deliveryCode(id) };
   await denied(call("confirmDeliveryAndSettle", "other", deliver), "permission-denied");
   assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver)).settled, false);
-  assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver, "branch_manager")).settled, false);
+  assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver, "admin")).settled, false);
   assert.equal(await balance("rider"), 0);
   assert.equal((await read(`Parcels/${id}`)).forStaff, true);
   assert.equal((await call("confirmDeliveryAndSettle", "staff", deliver, "admin")).settled, true);
@@ -295,15 +355,92 @@ test("official COD goes to the sender once, after approval", async () => {
 
 test("staff assign a rider: an account is linked only when its identity is approved", async () => {
   const { id } = await call("createParcel", "sender", h2h);
-  const assign = (phone) => call("assignRider", "staff", { parcelDocId: id, name: "Rider", phone }, "branch_manager");
+  const assign = (phone) => call("assignRider", "staff", { parcelDocId: id, name: "Rider", phone }, "admin");
   await denied(call("assignRider", "rider", { parcelDocId: id, name: "R", phone: "01711111101" }), "permission-denied");
   assert.equal((await assign("01711111102")).linked, false);
   assert.equal((await read(`Parcels/${id}`)).status, "Approved");
   assert.equal((await assign("01711111101")).linked, true);
   assert.equal((await read(`Parcels/${id}`)).riderId, "rider");
   // Reopened: no rider, and riders can offer again.
-  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Pending" }, "branch_manager");
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Pending" }, "admin");
   await call("sendOffer", "rider", { parcelDocId: id, charge: 250 });
+});
+
+test("a branch manager works only on parcels of their own hub", async () => {
+  const [dhaka, khulna] = [manager("Dhaka Hub"), manager("Khulna Hub")];
+  const work = (role) => getDocs(query(collection(as("staff", role), "Parcels"), where("forStaff", "==", true), where("hub", "in", [role.hub, "any"])));
+  const { id, parcelId } = await call("createParcel", "sender", official);
+  const { id: other } = await call("createParcel", "sender", h2h);
+  const step = (role, status, point = "") => call("confirmDeliveryAndSettle", "staff", { parcelDocId: id, status, point }, role);
+
+  // A new booking belongs to no hub yet: every hub may take it.
+  assert.equal((await assertSucceeds(work(khulna))).size, 1);
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Approved" }, dhaka);
+  await denied(step(dhaka, "Picked Up", "From Khulna Hub"), "permission-denied", "hub");
+  await step(dhaka, "Picked Up", "From Dhaka Hub");
+
+  // Now it is at Dhaka, and Khulna can neither see nor change it.
+  assert.equal((await work(khulna)).size, 0);
+  assert.equal((await work(dhaka)).size, 1);
+  await assertFails(getDoc(doc(as("staff", khulna), `Parcels/${id}`)));
+  await assertFails(getDoc(doc(as("staff", dhaka), `Parcels/${other}`)));
+  await assertFails(getDocs(query(collection(as("staff", dhaka), "Parcels"), where("forStaff", "==", true))));
+  await assertFails(getDocs(query(collection(as("staff", dhaka), "Parcels"), where("hub", "in", ["Khulna Hub", "any"]))));
+  for (const [name, data] of [["setParcelStatus", { status: "Canceled" }], ["assignRider", { name: "R", phone: "01711111101" }],
+    ["editReceiver", { receiverName: "N", receiverMobile: "01799999999", deliveryAddress: "A" }]]) {
+    await denied(call(name, "staff", { parcelDocId: id, ...data }, khulna), "permission-denied", "hub");
+  }
+  await denied(step(khulna, "Delivered", "At Khulna Hub"), "permission-denied", "hub");
+  await denied(step(manager(undefined), "Delivered"), "permission-denied", "hub");
+
+  // It arrives in Khulna without having been sent there: found by number, then received.
+  assert.deepEqual(await call("findParcel", "staff", { parcelId }, khulna), { id, status: "Picked Up", hub: "Dhaka Hub" });
+  await denied(call("findParcel", "sender", { parcelId }), "permission-denied");
+  await step(khulna, "Received In", "Khulna Hub");
+  await assertSucceeds(getDoc(doc(as("staff", khulna), `Parcels/${id}`)));
+  await assertFails(getDoc(doc(as("staff", dhaka), `Parcels/${id}`)));
+  assert.equal((await step(khulna, "Delivered", "At Khulna Hub")).settled, true);
+  assert.equal(await balance("sender"), 500);
+
+  // Accounts, withdrawals and reports are for admins.
+  for (const name of ["users", "Kyc", "WithdrawRequests", "Reports"]) {
+    await assertFails(getDocs(query(collection(as("staff", dhaka), name), limit(5))));
+    await assertSucceeds(getDocs(query(collection(as("staff", "admin"), name), limit(5))));
+  }
+  await denied(call("approveUser", "staff", { targetUid: "sender" }, dhaka), "permission-denied");
+  await assertFails(updateDoc(doc(as("staff", "admin"), "users/sender"), { pointId: "Dhaka Hub" }));
+});
+
+test("the rider's place is shown only on the way, and only to the sender", async () => {
+  const id = await acceptedH2h();
+  const at = `LiveLocations/${id}`;
+  const here = (more = {}) => ({ lat: 23.78, lng: 90.4, accuracy: 12, at: serverTimestamp(), ...more });
+  await assertFails(updateDoc(doc(as("rider"), at), here()));
+  await call("confirmDeliveryAndSettle", "rider", { parcelDocId: id, status: "Picked Up" });
+  await assertSucceeds(updateDoc(doc(as("rider"), at), here()));
+  assert.equal((await assertSucceeds(getDoc(doc(as("sender"), at)))).data().lat, 23.78);
+  await assertSucceeds(getDoc(doc(as("staff", "admin"), at)));
+  for (const db of [as("other"), as("staff", manager("Dhaka Hub")), as("anon", null, "anonymous")]) await assertFails(getDoc(doc(db, at)));
+  await assertFails(getDocs(query(collection(as("other"), "LiveLocations"), limit(5))));
+
+  await assertFails(updateDoc(doc(as("sender"), at), here()));
+  await assertFails(updateDoc(doc(as("other"), at), here()));
+  await assertFails(deleteDoc(doc(as("rider"), at)));
+  for (const bad of [{ lat: 100 }, { lng: "90" }, { at: new Date(0) }, { riderId: "other" }, { note: "x" }]) {
+    await assertFails(updateDoc(doc(as("rider"), at), here(bad)));
+  }
+  // The rider stops sharing: the place is gone, not just old.
+  await assertSucceeds(updateDoc(doc(as("rider"), at), { lat: deleteField(), lng: deleteField(), accuracy: deleteField(), at: deleteField() }));
+  assert.equal((await read(at)).lat, undefined);
+  await assertSucceeds(updateDoc(doc(as("rider"), at), here()));
+
+  // Another rider does not inherit the last place, and nothing is left after the delivery.
+  await adminDb.doc("Kyc/other").set({ status: "approved" });
+  await call("assignRider", "staff", { parcelDocId: id, name: "Other", phone: "01711111102" }, "admin");
+  assert.deepEqual(await read(at), { userId: "sender", riderId: "other" });
+  await assertFails(updateDoc(doc(as("rider"), at), here()));
+  await call("confirmDeliveryAndSettle", "staff", { parcelDocId: id, status: "Delivered" }, "admin");
+  assert.equal(await read(at), undefined);
 });
 
 // ── Money and messages ───────────────────────────────────────────────────
@@ -324,6 +461,20 @@ test("withdrawals: no direct writes, held until decided, debit once on approval"
   await call("decideWithdrawal", "staff", { requestId: id, decision: "approved" }, "admin");
   await denied(call("decideWithdrawal", "staff", { requestId: id, decision: "approved" }, "admin"), "failed-precondition");
   assert.equal(await balance("sender"), 100);
+
+  // Approving takes it from the wallet. Sending it is noted once, with its transaction ID.
+  const pay = (data, role = "admin", uid = "staff") => call("markWithdrawalPaid", uid, { requestId: id, transactionId: "ck7a8b9c0d", ...data }, role);
+  await denied(pay({}, manager("Dhaka Hub")), "permission-denied");
+  await denied(pay({}, "admin", "sender"), "permission-denied");
+  await denied(pay({ transactionId: "x y" }), "invalid-argument");
+  await denied(pay({ requestId: "legacy" }), "failed-precondition");
+  await pay({});
+  const paid = await read(`WithdrawRequests/${id}`);
+  assert.deepEqual([paid.paid, paid.transactionId, paid.paidBy, paid.status], [true, "CK7A8B9C0D", "staff", "Approved"]);
+  await denied(pay({ transactionId: "ANOTHER1" }), "failed-precondition", "decided");
+  const next = await ask(50);
+  await call("decideWithdrawal", "staff", { requestId: next.id, decision: "approved" }, "admin");
+  await denied(pay({ requestId: next.id }), "already-exists", "used");
 });
 
 const say = (db, id, from, to, message) => {
@@ -346,6 +497,27 @@ test("chats open only between people with a parcel in common", async () => {
   // Someone with a trip can be asked before they offer.
   await adminDb.collection("Routes").add({ userId: "other", departAt: new Date(Date.now() + 1e6) });
   await call("openChat", "sender", { parcelDocId, personId: "other" });
+});
+
+test("a message rings on the other phone, and a dead phone is forgotten", async () => {
+  const messaging = require("firebase-admin/messaging").getMessaging();
+  const sent = [];
+  const real = messaging.send;
+  messaging.send = async (m) => { sent.push(m); if (m.token === "dead") throw Object.assign(new Error("gone"), { code: "messaging/registration-token-not-registered" }); };
+  try {
+    await adminDb.doc("Chats/c1").set({ members: ["rider", "sender"], names: { sender: "Farhana", rider: "Tanvir" } });
+    const ring = (message) => fns.sendChatNotification.run({ params: { chatId: "c1" }, data: { data: () => ({ senderId: "sender", receiverId: "rider", message }) } });
+    await ring("no phone yet");
+    assert.equal(sent.length, 0);
+    await adminDb.doc("users/rider").update({ fcmToken: "phone" });
+    await ring("x".repeat(500));
+    assert.deepEqual([sent[0].token, sent[0].notification.title, sent[0].notification.body.length, JSON.parse(sent[0].data.body)], ["phone", "Farhana", 200, { chatId: "c1" }]);
+    await adminDb.doc("users/rider").update({ fcmToken: "dead" });
+    await ring("hi");
+    assert.equal((await read("users/rider")).fcmToken, undefined);
+  } finally {
+    messaging.send = real;
+  }
 });
 
 test("chats are limited to participants, and blocks are enforced", async () => {

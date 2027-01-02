@@ -1,7 +1,7 @@
 const { randomInt } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
-const { db, users, STAFF, refuse, requireMember, requireRole, requireId, requireMobile, requireAmount } = require("./lib");
+const { db, users, refuse, requireMember, requireRole, requireId, requireText, requireMobile, requireAmount } = require("./lib");
 
 const requests = db.collection("WithdrawRequests");
 
@@ -35,7 +35,7 @@ exports.requestWithdrawal = onCall(async (request) => {
 });
 
 exports.decideWithdrawal = onCall(async (request) => {
-  const uid = requireRole(request, STAFF);
+  const uid = requireRole(request, ["admin"]);
   const docId = requireId(request.data, "requestId");
   const { decision } = request.data;
   if (!["approved", "rejected"].includes(decision)) {
@@ -71,7 +71,26 @@ exports.decideWithdrawal = onCall(async (request) => {
       status: decision === "approved" ? "Approved" : "Rejected",
       processedBy: uid,
       processedAt: FieldValue.serverTimestamp(),
+      // Approval only takes the amount from the wallet. Someone still has to send it.
+      ...(decision === "approved" && { paid: false }),
     });
   });
   return { ok: true, requestId: docId, decision };
+});
+
+/** Staff sent the money by hand and note the transaction ID of bKash, Nagad or Rocket. */
+exports.markWithdrawalPaid = onCall(async (request) => {
+  const uid = requireRole(request, ["admin"]);
+  const ref = requests.doc(requireId(request.data, "requestId"));
+  const transactionId = requireText(request.data, "transactionId", 40).toUpperCase();
+  if (!/^[A-Z0-9]{6,40}$/.test(transactionId)) throw new HttpsError("invalid-argument", "transactionId is not valid.");
+  await db.runTransaction(async (tx) => {
+    const [request_, same] = await Promise.all([tx.get(ref), tx.get(requests.where("transactionId", "==", transactionId).limit(1))]);
+    const r = request_.data();
+    if (r?.status !== "Approved" || r.paid !== false) throw refuse("failed-precondition", "decided", "This request is not waiting to be paid.");
+    if (r.wruserId === uid) throw new HttpsError("permission-denied", "You cannot settle your own withdrawal.");
+    if (!same.empty) throw refuse("already-exists", "used", "This transaction ID belongs to another request.");
+    tx.update(ref, { paid: true, transactionId, paidBy: uid, paidAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
 });

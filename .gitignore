@@ -19,3 +19,4 @@ local.properties
 
 # Written by the first deploy
 functions/.env*
+functions/.secret.local

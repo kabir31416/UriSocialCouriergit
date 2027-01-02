@@ -18,32 +18,47 @@ service cloud.firestore {
     function uid() { return request.auth.uid; }
     function role() { return request.auth.token.get('role', ''); }
     function isAdmin() { return isMember() && role() == 'admin'; }
-    function isStaff() { return isMember() && role() in ['admin', 'branch_manager']; }
+    /** A parcel that a branch manager works on: at their hub, on its way there, or new and not yet with any hub. */
+    function isAtMyHub(p) {
+      return isMember() && role() == 'branch_manager' && p.hub in [request.auth.token.get('hub', '-'), 'any'];
+    }
     function changed() {
       return request.resource.data.diff(resource.data).affectedKeys();
     }
 
     match /users/{userId} {
-      allow get: if isStaff() || (isMember() && uid() == userId);
-      allow list: if isStaff();
+      allow get: if isAdmin() || (isMember() && uid() == userId);
+      allow list: if isAdmin();
       // Accounts are made by the register function: one per phone number and NID.
       // Name, NID and birth date stay as they were when staff checked them.
-      allow update: if (isMember() && uid() == userId
-                        && changed().hasOnly(['address', 'photoUrl', 'fcmToken']))
-                    || (isStaff() && uid() != userId
-                        && changed().hasOnly(['status', 'pointId']));
+      allow update: if isMember() && uid() == userId
+                    && changed().hasOnly(['address', 'photoUrl', 'fcmToken']);
     }
 
-    // Identity checks. Photos are in Storage and open only through kycPhotos.
+    // Identity checks. Photos are on the cPanel host and open only through kycPhotos.
     match /Kyc/{userId} {
-      allow get: if isStaff() || (isMember() && uid() == userId);
-      allow list: if isStaff();
+      allow get: if isAdmin() || (isMember() && uid() == userId);
+      allow list: if isAdmin();
     }
 
     // Holds offers and tracking too. Every change goes through a callable.
     match /Parcels/{parcelId} {
-      allow read: if isStaff() || (isMember()
-                     && (resource.data.userId == uid() || resource.data.riderId == uid()));
+      allow read: if isAdmin() || isAtMyHub(resource.data)
+                  || (isMember() && (resource.data.userId == uid() || resource.data.riderId == uid()));
+    }
+
+    // Where the rider is. The server opens it when the parcel is collected and
+    // deletes it when the parcel arrives. Only the sender and admins can watch.
+    match /LiveLocations/{parcelId} {
+      function place() { return request.resource.data; }
+      allow read: if isAdmin() || (isMember() && uid() in [resource.data.userId, resource.data.riderId]);
+      allow update: if isMember() && resource.data.riderId == uid()
+                    && changed().hasOnly(['lat', 'lng', 'accuracy', 'at'])
+                    // The rider can also stop sharing, which removes the place.
+                    && ((!('lat' in place()) && !('lng' in place()) && !('at' in place()))
+                        || (place().lat is number && place().lat >= -90 && place().lat <= 90
+                            && place().lng is number && place().lng >= -180 && place().lng <= 180
+                            && place().accuracy is number && place().at == request.time));
     }
 
     // The sender passes the code on to the receiver. The rider must not see it.
@@ -101,7 +116,7 @@ service cloud.firestore {
     }
 
     match /Reports/{reportId} {
-      allow read: if isStaff();
+      allow read: if isAdmin();
       allow create: if isMember() && request.resource.data.reporterId == uid()
                     && request.resource.data.keys().hasOnly(
                          ['reporterId', 'reportedUserId', 'chatId', 'reason', 'timestamp'])
@@ -112,11 +127,11 @@ service cloud.firestore {
     // Posted by the addRoute function, which checks the rider's identity.
     match /Routes/{routeId} {
       allow read: if isMember();
-      allow delete: if isStaff() || (isMember() && resource.data.userId == uid());
+      allow delete: if isAdmin() || (isMember() && resource.data.userId == uid());
     }
 
     match /WithdrawRequests/{requestId} {
-      allow read: if isStaff() || (isMember() && resource.data.wruserId == uid());
+      allow read: if isAdmin() || (isMember() && resource.data.wruserId == uid());
     }
 
     match /Points/{id} { allow read: if isMember(); allow write: if isAdmin(); }

@@ -3,7 +3,7 @@ const { defineString } = require("firebase-functions/params");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { randomInt } = require("node:crypto");
-const { db, auth, users, STAFF, refuse, requireRole, requireText, requireId, requireMobile } = require("./lib");
+const { db, auth, users, refuse, requireRole, requireText, requireId, requireMobile } = require("./lib");
 
 const VALID_ROLES = ["admin", "branch_manager", "rider"];
 const webApiKey = defineString("WEB_API_KEY", {
@@ -90,8 +90,8 @@ exports.emailForPhone = onCall(async ({ data }) => {
 // users.role is a copy, for lists and so that the apps notice a change.
 async function grantRole(uid, role, extra = {}) {
   const { customClaims } = await auth.getUser(uid);
-  const { role: _old, ...claims } = customClaims || {};
-  await auth.setCustomUserClaims(uid, role ? { ...claims, role } : claims);
+  const { role: _role, hub: _hub, ...claims } = customClaims || {};
+  await auth.setCustomUserClaims(uid, { ...claims, ...(role && { role }), ...(extra.pointId && { hub: extra.pointId }) });
   await users.doc(uid).update({ role: role || FieldValue.delete(), ...extra });
 }
 
@@ -104,16 +104,17 @@ exports.grantFirstAdmin = onDocumentCreated("Admins/{uid}", ({ params }) => gran
 exports.setUserRole = onCall(async (request) => {
   requireRole(request, ["admin"]);
   const targetUid = requireId(request.data, "targetUid");
-  const { role, pointId } = request.data;
+  const { role } = request.data;
   if (role !== null && !VALID_ROLES.includes(role)) {
     throw new HttpsError("invalid-argument", `role must be one of ${VALID_ROLES.join(", ")} or null to clear it.`);
   }
-  await grantRole(targetUid, role, pointId === undefined ? {} : { pointId });
+  // The hub is part of the login too: it decides which parcels a manager may see.
+  await grantRole(targetUid, role, { pointId: role === "branch_manager" ? requireText(request.data, "pointId", 100) : null });
   return { ok: true, targetUid, role };
 });
 
 exports.approveUser = onCall(async (request) => {
-  const uid = requireRole(request, STAFF);
+  const uid = requireRole(request, ["admin"]);
   const targetUid = requireId(request.data, "targetUid");
   await users.doc(targetUid).update({ status: "active", approvedBy: uid, approvedAt: FieldValue.serverTimestamp() });
   return { ok: true, targetUid, status: "active" };

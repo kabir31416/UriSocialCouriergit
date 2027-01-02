@@ -14,6 +14,8 @@ const auth = getAuth();
 const users = db.collection("users");
 const parcels = db.collection("Parcels");
 const identities = db.collection("Kyc");
+/** Where the rider of a parcel is now, for as long as the parcel is on its way. */
+const lives = db.collection("LiveLocations");
 
 const STAFF = ["admin", "branch_manager"];
 const MOBILE = /^01[3-9]\d{8}$/;
@@ -84,10 +86,22 @@ function requireApproved(identity) {
   if (!isApproved(identity)) throw refuse("failed-precondition", "kyc", "Identity not approved.");
 }
 
+/** Every hub sees a new hub delivery until one collects it. */
+const ANY_HUB = "any";
+/** The hub that has the parcel or that it was sent to. Places read "From Dhaka Hub", "Dhaka Hub" or "At Dhaka Hub". */
+const hubOf = (p) => (p.currentLocation || "").replace(/^(From|At) /, "") || (p.parcelCat === "Official" ? ANY_HUB : null);
+
+/** Admins work on every parcel, branch managers on those of their own hub. The rules say the same. */
+function requireDesk(request, p) {
+  const { role, hub } = request.auth.token;
+  if (role === "admin" || (role === "branch_manager" && hub && [hub, ANY_HUB].includes(hubOf(p)))) return;
+  throw refuse("permission-denied", "hub", "This parcel is not at your hub.");
+}
+
 /** True while riders may still offer to carry it. */
 const isOpen = (p) => p.parcelCat === "H2h" && p.status === "Pending" && !p.riderId;
 
 module.exports = {
-  db, auth, users, parcels, identities, STAFF, refuse, requireSignedIn, requireMember, requireRole,
+  db, auth, users, parcels, identities, lives, STAFF, refuse, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
   requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
 };

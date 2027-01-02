@@ -1,8 +1,8 @@
 const { randomInt, randomUUID } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
-const { getStorage } = require("firebase-admin/storage");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
-const { db, users, identities, STAFF, refuse, requireMember, requireRole, requireId, requireText, requireMobile } = require("./lib");
+const { db, users, identities, refuse, requireMember, requireRole, requireId, requireText, requireMobile } = require("./lib");
+const { secrets, savePhoto, readPhoto, removePhotos } = require("./media");
 
 const SHOTS = ["front", "back", "selfie"];
 const REASONS = ["photo", "mismatch", "selfie", "guarantor"];
@@ -24,17 +24,17 @@ exports.startKyc = onCall(async (request) => {
   return { code };
 });
 
-function readPhoto(data, shot) {
+function photoFrom(data, shot) {
   const bytes = Buffer.from(typeof data?.[shot] === "string" ? data[shot] : "", "base64");
   const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   if (!isJpeg || bytes.length > MAX_PHOTO) throw new HttpsError("invalid-argument", `${shot} must be a JPEG under 4 MB.`);
   return bytes;
 }
 
-// Photos pass through these functions only. storage.rules close the bucket to every app.
-exports.submitKyc = onCall({ memory: "512MiB" }, async (request) => {
+// Photos pass through these functions only. No app knows where they are kept.
+exports.submitKyc = onCall({ memory: "512MiB", secrets }, async (request) => {
   const uid = requireMember(request);
-  const photos = SHOTS.map((shot) => [shot, readPhoto(request.data, shot)]);
+  const photos = SHOTS.map((shot) => [shot, photoFrom(request.data, shot)]);
   const guarantor = {
     name: requireText(request.data.guarantor, "name", 100),
     phone: requireMobile(request.data.guarantor, "phone"),
@@ -47,11 +47,14 @@ exports.submitKyc = onCall({ memory: "512MiB" }, async (request) => {
   if (guarantor.phone === user.data().phone) throw new HttpsError("invalid-argument", "The guarantor must be someone else.");
 
   // A new folder each time, so that photos cannot change while staff look at them.
-  const bucket = getStorage().bucket();
   const folder = `kyc/${uid}/${randomUUID()}`;
-  await Promise.all(photos.map(([shot, bytes]) =>
-    bucket.file(`${folder}/${shot}.jpg`).save(bytes, { contentType: "image/jpeg", resumable: false })
-  ));
+  const clear = (path) => removePhotos(path).catch((error) => console.error("Photos left behind:", path, error.message));
+  try {
+    await Promise.all(photos.map(([shot, bytes]) => savePhoto(`${folder}/${shot}`, bytes)));
+  } catch (error) {
+    await clear(folder);
+    throw error;
+  }
   const { name, phone, nid, dob, userId } = user.data();
   const old = await db.runTransaction(async (tx) => {
     const now = await tx.get(ref);
@@ -62,33 +65,31 @@ exports.submitKyc = onCall({ memory: "512MiB" }, async (request) => {
     });
     return now.data().folder;
   }).catch(async (error) => {
-    await bucket.deleteFiles({ prefix: `${folder}/` });
+    await clear(folder);
     throw error;
   });
-  if (old) await bucket.deleteFiles({ prefix: `${old}/` });
+  if (old) await clear(old);
   return { ok: true };
 });
 
 /** Every look at someone's card is recorded in KycViews. */
-exports.kycPhotos = onCall({ memory: "512MiB" }, async (request) => {
-  const uid = requireRole(request, STAFF);
+exports.kycPhotos = onCall({ memory: "512MiB", secrets }, async (request) => {
+  const uid = requireRole(request, ["admin"]);
   const personId = requireId(request.data, "targetUid");
   if (personId === uid) throw new HttpsError("permission-denied", "You cannot check yourself.");
   const identity = await identities.doc(personId).get();
   const folder = identity.data()?.folder;
   if (!folder) throw new HttpsError("not-found", "No photos.");
   await db.collection("KycViews").add({ staffId: uid, personId, at: FieldValue.serverTimestamp() });
-  const bucket = getStorage().bucket();
-  const photos = await Promise.all(SHOTS.map(async (shot) => {
-    const [bytes] = await bucket.file(`${folder}/${shot}.jpg`).download();
-    return [shot, `data:image/jpeg;base64,${bytes.toString("base64")}`];
-  }));
+  const photos = await Promise.all(SHOTS.map(async (shot) =>
+    [shot, `data:image/jpeg;base64,${(await readPhoto(`${folder}/${shot}`)).toString("base64")}`]
+  ));
   return Object.fromEntries(photos);
 });
 
 /** Without a reason the person is approved. */
 exports.reviewKyc = onCall(async (request) => {
-  const uid = requireRole(request, STAFF);
+  const uid = requireRole(request, ["admin"]);
   const personId = requireId(request.data, "targetUid");
   const reason = request.data.reason ?? null;
   if (reason !== null && !REASONS.includes(reason)) throw new HttpsError("invalid-argument", "Unknown reason.");
