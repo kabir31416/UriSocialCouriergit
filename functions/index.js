@@ -5,6 +5,7 @@ module.exports = {
   ...require("./accounts"),
   ...require("./kyc"),
   ...require("./parcels"),
+  ...require("./payments"),
   ...require("./trips"),
   ...require("./chats"),
   ...require("./wallet"),

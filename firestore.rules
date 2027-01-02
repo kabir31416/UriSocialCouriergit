@@ -134,6 +134,12 @@ service cloud.firestore {
       allow read: if isAdmin() || (isMember() && resource.data.wruserId == uid());
     }
 
+    // Written only by the functions. What a sender sent to URI, and every change of a wallet.
+    match /Payments/{id} { allow read: if isAdmin() || (isMember() && resource.data.userId == uid()); }
+    match /WalletLog/{id} { allow read: if isAdmin() || (isMember() && resource.data.userId == uid()); }
+    // Where senders pay and what URI keeps.
+    match /Settings/{id} { allow read: if isMember(); }
+
     match /Points/{id} { allow read: if isMember(); allow write: if isAdmin(); }
     match /ParcelTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
     match /DeliveryTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }

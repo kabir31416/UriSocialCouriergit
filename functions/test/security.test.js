@@ -88,6 +88,16 @@ beforeEach(async () => {
   await adminDb.doc("Kyc/rider").set({ status: "approved" });
 });
 
+/** Agreed on 250, paid from the wallet. */
+async function paidH2h() {
+  const id = await acceptedH2h();
+  await adminDb.doc("users/sender").update({ balance: 250 });
+  await call("payForParcel", "sender", { parcelDocId: id, method: "wallet" });
+  return id;
+}
+/** What the wallet log of a person adds up to. */
+const logged = async (uid) => (await adminDb.collection("WalletLog").where("userId", "==", uid).get()).docs.reduce((sum, d) => sum + d.data().amount, 0);
+
 async function acceptedH2h() {
   const { id } = await call("createParcel", "sender", h2h);
   await call("sendOffer", "rider", { parcelDocId: id, charge: 250 });
@@ -310,7 +320,7 @@ test("offers: changed charges, refusals and one rider", async () => {
 });
 
 test("the rider needs the receiver's code, which only the sender can see", async () => {
-  const id = await acceptedH2h();
+  const id = await paidH2h();
   const code = await deliveryCode(id);
   await assertSucceeds(getDoc(doc(as("sender"), `DeliveryCodes/${id}`)));
   await assertSucceeds(getDocs(query(collection(as("sender"), "DeliveryCodes"), where("userId", "==", "sender"))));
@@ -328,18 +338,105 @@ test("the rider needs the receiver's code, which only the sender can see", async
   assert.equal((await call("confirmDeliveryAndSettle", "staff", deliver, "admin")).settled, true);
 });
 
-test("a rider can deliver but only uninvolved staff settle, exactly once", async () => {
-  const id = await acceptedH2h();
+test("the recipient's code pays the rider at once, exactly once", async () => {
+  await call("saveMoneySettings", "staff", { commission: 10, codCharge: 1 }, "admin");
+  const id = await paidH2h();
+  assert.deepEqual((await read(`Parcels/${id}`)).payment.riderGets, 225);
   const deliver = { parcelDocId: id, status: "Delivered", code: await deliveryCode(id) };
   await denied(call("confirmDeliveryAndSettle", "other", deliver), "permission-denied");
-  assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver)).settled, false);
-  assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver, "admin")).settled, false);
-  assert.equal(await balance("rider"), 0);
-  assert.equal((await read(`Parcels/${id}`)).forStaff, true);
-  assert.equal((await call("confirmDeliveryAndSettle", "staff", deliver, "admin")).settled, true);
-  assert.equal((await call("confirmDeliveryAndSettle", "staff", deliver, "admin")).settled, false);
-  assert.equal(await balance("rider"), 250);
+  assert.equal((await call("confirmDeliveryAndSettle", "rider", deliver)).settled, true);
+  assert.equal(await balance("rider"), 225);
   assert.equal((await read(`Parcels/${id}`)).forStaff, false);
+  for (const [uid, role] of [["rider"], ["staff", "admin"]]) assert.equal((await call("confirmDeliveryAndSettle", uid, deliver, role)).settled, false);
+  assert.deepEqual([await balance("rider"), await logged("rider")], [225, 225]);
+});
+
+test("a hand to hand parcel does not move before it is paid", async () => {
+  const id = await acceptedH2h();
+  const pick = () => call("confirmDeliveryAndSettle", "rider", { parcelDocId: id, status: "Picked Up" });
+  const pay = (data, uid = "sender") => call("payForParcel", uid, { parcelDocId: id, method: "bKash", transactionId: "abc1234567", ...data });
+  const check = (paymentId, received, uid = "staff", role = "admin") => call("checkPayment", uid, { paymentId, received }, role);
+  await denied(pick(), "failed-precondition", "unpaid");
+  await denied(call("confirmDeliveryAndSettle", "staff", { parcelDocId: id, status: "Delivered" }, "admin"), "failed-precondition", "unpaid");
+  await denied(pay({ method: "wallet" }), "failed-precondition", "balance");
+  await denied(pay({}), "failed-precondition"); // URI has no number yet
+  await denied(call("saveMoneySettings", "staff", { commission: 0, codCharge: 1 }, manager("Dhaka Hub")), "permission-denied");
+  await denied(call("saveMoneySettings", "staff", { commission: 80, codCharge: 1 }, "admin"), "invalid-argument");
+  await call("saveMoneySettings", "staff", { commission: 0, codCharge: 1, numbers: { bKash: "01712345678" } }, "admin");
+  await denied(pay({ transactionId: "x y" }), "invalid-argument");
+  await denied(pay({}, "other"), "permission-denied");
+
+  // Nothing arrived: the sender tries again, with the same number too.
+  await pay({});
+  await denied(pay({}), "failed-precondition", "changed");
+  await denied(pick(), "failed-precondition", "unpaid");
+  await denied(call("cancelMatch", "sender", { parcelDocId: id }), "failed-precondition", "changed");
+  await denied(check("bKash_ABC1234567", 250, "staff", manager("Dhaka Hub")), "permission-denied");
+  await denied(check("bKash_ABC1234567", 250, "sender"), "permission-denied");
+  assert.equal((await check("bKash_ABC1234567", 0)).result, "missing");
+  assert.deepEqual([(await read(`Parcels/${id}`)).payment.status, (await read(`Parcels/${id}`)).payment.problem], ["due", "missing"]);
+
+  // Too little arrived: it waits in the wallet, and the rest completes it.
+  await pay({});
+  assert.equal((await check("bKash_ABC1234567", 100)).result, "short");
+  assert.equal(await balance("sender"), 100);
+  await denied(pay({}), "already-exists", "used");
+  await pay({ transactionId: "DEF1234567" });
+  assert.equal((await check("bKash_DEF1234567", 160)).result, "paid");
+  await denied(check("bKash_DEF1234567", 160), "failed-precondition", "decided");
+  assert.deepEqual([await balance("sender"), await logged("sender")], [10, 10]);
+  await pick();
+
+  await assertSucceeds(getDoc(doc(as("sender"), "Payments/bKash_DEF1234567")));
+  await assertSucceeds(getDocs(query(collection(as("sender"), "WalletLog"), where("userId", "==", "sender"))));
+  for (const at of ["Payments/bKash_DEF1234567"]) await assertFails(getDoc(doc(as("rider"), at)));
+  await assertFails(getDocs(query(collection(as("rider"), "WalletLog"), where("userId", "==", "sender"))));
+  await assertFails(setDoc(doc(as("sender"), "Payments/x"), { userId: "sender", status: "received" }));
+  await assertFails(setDoc(doc(as("staff", "admin"), "Settings/money"), { commission: 0 }));
+  await assertSucceeds(getDoc(doc(as("rider"), "Settings/money")));
+});
+
+test("money held in a waiting withdrawal cannot pay for a parcel", async () => {
+  const id = await acceptedH2h();
+  await adminDb.doc("users/sender").update({ balance: 300 });
+  await call("requestWithdrawal", "sender", { amount: 100, method: "bKash", phone: "01711111100" });
+  await denied(call("payForParcel", "sender", { parcelDocId: id, method: "wallet" }), "failed-precondition", "balance");
+  // But money sent for the parcel goes to the parcel, whatever else is waiting.
+  await call("saveMoneySettings", "staff", { commission: 0, codCharge: 1, numbers: { bKash: "01712345678" } }, "admin");
+  await adminDb.doc("users/sender").update({ balance: 100 });
+  await call("payForParcel", "sender", { parcelDocId: id, method: "bKash", transactionId: "HELD123456" });
+  assert.equal((await call("checkPayment", "staff", { paymentId: "bKash_HELD123456", received: 250 }, "admin")).result, "paid");
+  assert.equal(await balance("sender"), 100);
+});
+
+test("before paying, both can step back. After paying, staff return the money", async () => {
+  const id = await acceptedH2h();
+  await denied(call("cancelMatch", "other", { parcelDocId: id }), "permission-denied");
+  await call("cancelMatch", "rider", { parcelDocId: id });
+  let p = await read(`Parcels/${id}`);
+  assert.deepEqual([p.status, p.riderId, p.payment], ["Pending", null, null]);
+  await call("sendOffer", "rider", { parcelDocId: id, charge: 250 });
+  await call("acceptDeliveryRequest", "sender", { parcelDocId: id, requesterId: "rider", charge: 250 });
+  await adminDb.doc("users/sender").update({ balance: 250 });
+  await call("payForParcel", "sender", { parcelDocId: id, method: "wallet" });
+  assert.equal(await balance("sender"), 0);
+  await denied(call("cancelMatch", "sender", { parcelDocId: id }), "failed-precondition", "changed");
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Canceled" }, "admin");
+  p = await read(`Parcels/${id}`);
+  assert.deepEqual([await balance("sender"), p.payment], [250, null]);
+  // Reopened and cancelled again: nothing is returned twice.
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Pending" }, "admin");
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Canceled" }, "admin");
+  assert.equal(await balance("sender"), 250);
+});
+
+test("a transfer that staff check after the parcel was cancelled stays in the wallet", async () => {
+  await call("saveMoneySettings", "staff", { commission: 0, codCharge: 1, numbers: { Nagad: "01712345678" } }, "admin");
+  const id = await acceptedH2h();
+  await call("payForParcel", "sender", { parcelDocId: id, method: "Nagad", transactionId: "NGD123456" });
+  await call("setParcelStatus", "staff", { parcelDocId: id, status: "Canceled" }, "admin");
+  assert.equal((await call("checkPayment", "staff", { paymentId: "Nagad_NGD123456", received: 250 }, "admin")).result, "wallet");
+  assert.equal(await balance("sender"), 250);
 });
 
 test("official COD goes to the sender once, after approval", async () => {
@@ -349,7 +446,8 @@ test("official COD goes to the sender once, after approval", async () => {
   await call("setParcelStatus", "staff", { parcelDocId: id, status: "Approved" }, "admin");
   await call("confirmDeliveryAndSettle", "staff", deliver, "admin");
   await call("confirmDeliveryAndSettle", "staff", deliver, "admin");
-  assert.equal(await balance("sender"), 500);
+  // 1% stays with URI.
+  assert.deepEqual([await balance("sender"), await logged("sender"), (await read(`Parcels/${id}`)).codCharge], [495, 495, 5]);
   await denied(call("setParcelStatus", "staff", { parcelDocId: id, status: "Approved" }, "admin"), "failed-precondition");
 });
 
@@ -400,7 +498,7 @@ test("a branch manager works only on parcels of their own hub", async () => {
   await assertSucceeds(getDoc(doc(as("staff", khulna), `Parcels/${id}`)));
   await assertFails(getDoc(doc(as("staff", dhaka), `Parcels/${id}`)));
   assert.equal((await step(khulna, "Delivered", "At Khulna Hub")).settled, true);
-  assert.equal(await balance("sender"), 500);
+  assert.equal(await balance("sender"), 495);
 
   // Accounts, withdrawals and reports are for admins.
   for (const name of ["users", "Kyc", "WithdrawRequests", "Reports"]) {
@@ -430,7 +528,7 @@ test("a hub that accepts a booking keeps it, and every decision is in the histor
 });
 
 test("a parcel that came back is closed by its sender or staff, without money", async () => {
-  const id = await acceptedH2h();
+  const id = await paidH2h();
   const back = (uid, role) => call("confirmReturn", uid, { parcelDocId: id }, role);
   await denied(back("sender"), "failed-precondition");
   await call("confirmDeliveryAndSettle", "rider", { parcelDocId: id, status: "Picked Up" });
@@ -439,7 +537,14 @@ test("a parcel that came back is closed by its sender or staff, without money", 
   await denied(back("staff", manager("Dhaka Hub")), "permission-denied", "hub");
   await back("sender");
   const p = await read(`Parcels/${id}`);
-  assert.deepEqual([p.status, p.forStaff, p.riderPaid, await balance("rider")], ["Returned", false, false, 0]);
+  assert.deepEqual([p.status, p.forStaff, p.riderPaid, await balance("rider"), await balance("sender")], ["Returned", true, false, 0, 0]);
+  const share = (riderShare, role = "admin", uid = "staff") => call("settleReturn", uid, { parcelDocId: id, riderShare }, role);
+  await denied(share(100, manager("Dhaka Hub")), "permission-denied");
+  await denied(share(100, "admin", "rider"), "permission-denied");
+  await denied(share(251), "invalid-argument");
+  await share(100);
+  await denied(share(100), "failed-precondition", "decided");
+  assert.deepEqual([await balance("rider"), await balance("sender"), (await read(`Parcels/${id}`)).forStaff], [100, 150, false]);
   assert.equal(await read(`LiveLocations/${id}`), undefined);
   for (const status of ["Delivered", "Picked Up"]) await denied(call("confirmDeliveryAndSettle", "staff", { parcelDocId: id, status }, "admin"), "failed-precondition");
   await denied(call("setParcelStatus", "staff", { parcelDocId: id, status: "Pending" }, "admin"), "failed-precondition");
@@ -471,7 +576,7 @@ test("admins stop an account and close reports", async () => {
 });
 
 test("the rider's place is shown only on the way, and only to the sender", async () => {
-  const id = await acceptedH2h();
+  const id = await paidH2h();
   const at = `LiveLocations/${id}`;
   const here = (more = {}) => ({ lat: 23.78, lng: 90.4, accuracy: 12, at: serverTimestamp(), ...more });
   await assertFails(updateDoc(doc(as("rider"), at), here()));
@@ -570,7 +675,7 @@ test("a message rings on the other phone, and a dead phone is forgotten", async 
     assert.equal(sent.length, 0);
     await adminDb.doc("users/rider").update({ fcmToken: "phone" });
     await ring("x".repeat(500));
-    assert.deepEqual([sent[0].token, sent[0].notification.title, sent[0].notification.body.length, JSON.parse(sent[0].data.body)], ["phone", "Farhana", 200, { chatId: "c1" }]);
+    assert.deepEqual([sent[0].token, sent[0].notification.title, sent[0].notification.body.length, JSON.parse(sent[0].data.body)], ["phone", "Farhana", 200, { path: "/chat/c1" }]);
     await adminDb.doc("users/rider").update({ fcmToken: "dead" });
     await ring("hi");
     assert.equal((await read("users/rider")).fcmToken, undefined);

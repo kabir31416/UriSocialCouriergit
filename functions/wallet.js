@@ -2,8 +2,7 @@ const { randomInt } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { db, users, refuse, requireMember, requireRole, requireId, requireText, requireMobile, requireAmount } = require("./lib");
-
-const requests = db.collection("WithdrawRequests");
+const { withdrawals: requests, METHODS, moveMoney, heldBack } = require("./money");
 
 // The wallet moves only when staff decide: approval debits it, rejection leaves
 // it alone. Until then the amount is held back from further requests.
@@ -12,18 +11,14 @@ exports.requestWithdrawal = onCall(async (request) => {
   const amount = requireAmount(request.data, "amount", { min: 1 });
   const phone = requireMobile(request.data, "phone");
   const { method } = request.data;
-  if (!["bKash", "Nagad", "Rocket"].includes(method)) {
+  if (!METHODS.includes(method)) {
     throw new HttpsError("invalid-argument", "Unsupported payout method.");
   }
 
   const ref = requests.doc();
   const requestId = `WR${randomInt(100000, 1000000)}`;
   await db.runTransaction(async (tx) => {
-    const [user, pending] = await Promise.all([
-      tx.get(users.doc(uid)),
-      tx.get(requests.where("wruserId", "==", uid).where("status", "==", "Pending")),
-    ]);
-    const held = pending.docs.reduce((sum, d) => sum + Math.max(0, d.data().amount), 0);
+    const [user, held] = await Promise.all([tx.get(users.doc(uid)), heldBack(tx, uid)]);
     if (amount + held > (user.data()?.balance || 0)) {
       throw refuse("failed-precondition", "balance", "Amount exceeds available balance.");
     }
@@ -65,7 +60,7 @@ exports.decideWithdrawal = onCall(async (request) => {
       if (reqData.amount > balance) {
         throw new HttpsError("failed-precondition", "User balance is insufficient.");
       }
-      tx.update(userRef, { balance: balance - reqData.amount });
+      moveMoney(tx, reqData.wruserId, -reqData.amount, "withdrawal");
     }
     tx.update(reqRef, {
       status: decision === "approved" ? "Approved" : "Rejected",

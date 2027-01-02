@@ -1,8 +1,8 @@
 const { FieldValue, Timestamp } = require("firebase-admin/firestore");
-const { getMessaging } = require("firebase-admin/messaging");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { db, users, parcels, identities, refuse, requireMember, requireId, requireApproved, firstName, isOpen } = require("./lib");
+const { notify } = require("./notify");
 
 /**
  * Opens the chat of two people about one parcel. A rider may not know who the
@@ -44,28 +44,11 @@ async function hasTrip(uid) {
   return trips.docs.some((d) => d.data().departAt > Timestamp.now());
 }
 
-/** The phone shows it even when the app is closed. It opens the chat, see src/lib/notifications.ts in the app. */
+/** The phone shows it even when the app is closed, and opens the chat. */
 exports.sendChatNotification = onDocumentCreated("Chats/{chatId}/Messages/{messageId}", async (event) => {
   if (!event.data) return;
   const { chatId } = event.params;
   const { senderId, receiverId, message } = event.data.data();
-  const [receiver, chat] = await db.getAll(users.doc(receiverId), db.collection("Chats").doc(chatId));
-  const token = receiver.data()?.fcmToken;
-  if (!token) return;
-  try {
-    await getMessaging().send({
-      token,
-      notification: { title: chat.data()?.names?.[senderId] || "URI Courier", body: message.slice(0, 200) },
-      // `body` is where the app looks for data. One chat keeps one notification, with the latest message.
-      data: { body: JSON.stringify({ chatId }), tag: chatId, channelId: "messages" },
-      android: { priority: "high", notification: { channelId: "messages", tag: chatId, color: "#086471", defaultSound: true } },
-    });
-  } catch (error) {
-    if (!["messaging/registration-token-not-registered", "messaging/invalid-registration-token"].includes(error.code)) throw error;
-    // The app was removed from that phone. Keep the token if a new phone has replaced it meanwhile.
-    await db.runTransaction(async (tx) => {
-      const now = await tx.get(receiver.ref);
-      if (now.data()?.fcmToken === token) tx.update(receiver.ref, { fcmToken: FieldValue.delete() });
-    });
-  }
+  const chat = await db.collection("Chats").doc(chatId).get();
+  await notify(receiverId, { title: chat.data()?.names?.[senderId] || "URI Courier", body: message, data: { path: `/chat/${chatId}` }, tag: chatId, channel: "messages" });
 });

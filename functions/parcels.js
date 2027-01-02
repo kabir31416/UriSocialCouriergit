@@ -5,6 +5,8 @@ const {
   db, users, parcels, identities, lives, STAFF, refuse, CLOSED, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
   requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
 } = require("./lib");
+const { ratesFor, moveMoney, paymentFor, isPaid, refund } = require("./money");
+const { notify } = require("./notify");
 
 const OFFICIAL_DELIVERY_CHARGE = 100;
 const OPEN_FOR = 48 * 60 * 60 * 1000;
@@ -17,15 +19,17 @@ const deliveryCodes = db.collection("DeliveryCodes");
 
 const event = (location, uid) => FieldValue.arrayUnion({ location, at: Timestamp.now(), by: uid });
 
-/** Money a finished delivery still has to move. */
+/** Money a finished delivery still has to move. The sender has paid the rider's share before the parcel left. */
 const owes = (p) => ({
   cod: p.cod > 0 && p.isCodPaid !== true,
-  rider: p.parcelCat === "H2h" && !!p.riderId && p.deliveryCharge > 0 && p.riderPaid !== true,
+  rider: !!p.riderId && isPaid(p) && p.riderPaid !== true,
 });
 
 /** True while URI staff have something to do. Their work list is a query on this field. */
 function needsStaff(p) {
-  if (["Canceled", "Returned"].includes(p.status)) return false;
+  if (p.status === "Canceled") return false;
+  // It came back after it was paid for: someone has to decide who gets the money.
+  if (p.status === "Returned") return isPaid(p);
   // A hand to hand parcel waits for its sender to choose a rider.
   if (p.status === "Pending") return p.parcelCat === "Official";
   return p.status !== "Delivered" || owes(p).cod || owes(p).rider;
@@ -205,15 +209,37 @@ exports.acceptDeliveryRequest = onCall(async (request) => {
   await changeParcel(docId, async (p, tx) => {
     requireOwnPending(p, uid);
     const offer = p.offers?.[riderId];
-    const rider = await tx.get(users.doc(riderId));
+    const [rider, rates] = await Promise.all([tx.get(users.doc(riderId)), ratesFor(tx)]);
     if (offer?.status !== "pending" || !rider.exists) throw new HttpsError("not-found", "Offer not found.");
     // The rider may have changed the charge after the sender last saw it.
     if (request.data.charge !== offer.charge) throw refuse("aborted", "changed", "The charge has changed.");
     return {
       riderId, riderName: rider.data().name || "", riderMobile: rider.data().phone || "",
-      status: "Approved", deliveryCharge: offer.charge, offers: {}, history: event("Request accepted", uid),
+      status: "Approved", deliveryCharge: offer.charge, payment: paymentFor(offer.charge, rates), offers: {}, history: event("Request accepted", uid),
     };
   });
+  const { parcelId } = (await parcels.doc(docId).get()).data();
+  await notify(riderId, {
+    title: "আপনার প্রস্তাব গ্রহণ করা হয়েছে", body: `পার্সেল ${parcelId} আপনি নিয়ে যাবেন। প্রেরক টাকা দিলে জানিয়ে দেব, তারপর পার্সেলটি নেবেন।`,
+    data: { path: `/job/${parcelId}` }, tag: `pay-${parcelId}`,
+  });
+  return { ok: true };
+});
+
+/** Back to the offers, as long as nothing has been paid. The sender wants someone else, or the rider cannot go after all. */
+exports.cancelMatch = onCall(async (request) => {
+  const uid = requireMember(request);
+  const docId = requireId(request.data, "parcelDocId");
+  let other;
+  await changeParcel(docId, (p) => {
+    if (![p.userId, p.riderId].includes(uid)) throw new HttpsError("permission-denied", "You are not part of this parcel.");
+    if (p.status !== "Approved" || p.payment?.status !== "due") throw refuse("failed-precondition", "changed", "It is too late for that.");
+    other = { uid: uid === p.userId ? p.riderId : p.userId, sender: uid !== p.userId, parcelId: p.parcelId };
+    return { status: "Pending", history: event("Reopened", uid), riderId: null, riderName: "", riderMobile: "", payment: null };
+  });
+  await notify(other.uid, other.sender
+    ? { title: "যাত্রী যেতে পারছেন না", body: `পার্সেল ${other.parcelId}-এর জন্য আবার যাত্রী খোঁজা হচ্ছে। নতুন প্রস্তাব এলে বেছে নিন।`, data: { path: `/parcel/${other.parcelId}` }, tag: `pay-${other.parcelId}` }
+    : { title: "প্রেরক মত বদলেছেন", body: `পার্সেল ${other.parcelId} আপনাকে আর নিতে হবে না।`, data: { path: "/carry" }, tag: `pay-${other.parcelId}` });
   return { ok: true };
 });
 
@@ -244,13 +270,16 @@ exports.setParcelStatus = onCall(async (request) => {
   }
   // The hub that accepts a booking collects it. A manager accepts for their own.
   const hub = request.auth.token.hub || optionalText(request.data, "hub", 100);
-  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+  await changeParcel(requireId(request.data, "parcelDocId"), (p, tx) => {
     requireDesk(request, p);
     if (["Delivered", "Returned"].includes(p.status) || p.status === status) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     const h2h = p.parcelCat === "H2h";
+    // A hand to hand parcel starts when its sender chooses a rider.
+    if (h2h && status === "Approved") throw new HttpsError("failed-precondition", "The sender chooses the rider.");
     return {
       status, history: event({ Pending: "Reopened", Approved: "Approved", Canceled: "Canceled" }[status], uid),
       ...(status === "Approved" && !h2h && hub && { takenBy: hub }),
+      ...(p.payment && { payment: refund(tx, p) }),
       // Waiting for a hub or a rider again, like a new one.
       ...(status === "Pending" && (h2h ? { riderId: null, riderName: "", riderMobile: "" } : { takenBy: null })),
     };
@@ -265,14 +294,15 @@ exports.assignRider = onCall(async (request) => {
   // An account sees the parcel and earns from it, so link one only if its owner is known.
   const account = (await users.where("phone", "==", riderMobile).limit(1).get()).docs[0];
   const linked = account && isApproved(await identities.doc(account.id).get()) ? account.id : null;
-  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+  await changeParcel(requireId(request.data, "parcelDocId"), async (p, tx) => {
+    const rates = await ratesFor(tx);
     requireDesk(request, p);
     if (CLOSED.includes(p.status)) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     if (linked && linked === p.userId) throw new HttpsError("failed-precondition", "The sender cannot be the rider.");
     return {
       riderId: linked, riderName, riderMobile, history: event("Rider Assigned", uid),
       // Riders must no longer see it as open.
-      ...(p.parcelCat === "H2h" && p.status === "Pending" && { status: "Approved", offers: {} }),
+      ...(p.parcelCat === "H2h" && p.status === "Pending" && { status: "Approved", offers: {}, payment: paymentFor(p.deliveryCharge, rates) }),
     };
   });
   return { ok: true, linked: linked !== null };
@@ -299,9 +329,9 @@ exports.findParcel = onCall(async (request) => {
   return { id: found.docs[0].id, status, hub: hub ?? null };
 });
 
-// Riders can report progress, including delivery, but wallets move only when
-// uninvolved staff confirm. Otherwise a sender and rider could invent a COD
-// amount and pay themselves.
+// A hand to hand parcel was paid for before it left, so the recipient's code is
+// enough to pay the rider. Money collected at the door (COD) moves only when
+// uninvolved staff confirm: a sender and rider could invent an amount.
 exports.confirmDeliveryAndSettle = onCall(async (request) => {
   const uid = requireMember(request);
   const { status, code } = request.data || {};
@@ -316,7 +346,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
   const codeRef = deliveryCodes.doc(docId);
 
   const result = await db.runTransaction(async (tx) => {
-    const [snap, codeSnap] = await tx.getAll(parcelRef, codeRef);
+    const [[snap, codeSnap], rates] = await Promise.all([tx.getAll(parcelRef, codeRef), ratesFor(tx)]);
     if (!snap.exists) throw new HttpsError("not-found", "Parcel not found.");
     const parcel = snap.data();
 
@@ -331,6 +361,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
     if (parcel.status === "Delivered" && status !== "Delivered") {
       throw new HttpsError("failed-precondition", "Parcel is already delivered.");
     }
+    if (parcel.parcelCat === "H2h" && !isPaid(parcel)) throw refuse("failed-precondition", "unpaid", "The sender has not paid yet.");
     const isNews = parcel.status !== "Delivered";
     if (isNews && (parcel.history || []).length >= MAX_HISTORY) {
       throw new HttpsError("resource-exhausted", "Too many updates.");
@@ -352,23 +383,19 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
     if (place) updates.currentLocation = place;
     if (isNews) updates.history = event(`${status} ${place}`.trim(), uid);
 
-    const credits = new Map();
-    if (status === "Delivered" && isStaff && !isParty) {
-      const due = owes(parcel);
-      if (due.cod) {
-        credits.set(parcel.userId, parcel.cod);
-        updates.isCodPaid = true;
-      }
-      if (due.rider) {
-        credits.set(parcel.riderId, (credits.get(parcel.riderId) || 0) + parcel.deliveryCharge);
-        updates.riderPaid = true;
-      }
+    // Whoever gets here with "Delivered" had the code or is uninvolved staff.
+    const due = status === "Delivered" ? owes(parcel) : {};
+    if (due.rider) {
+      moveMoney(tx, parcel.riderId, parcel.payment.riderGets, "earning", parcel.parcelId);
+      updates.riderPaid = true;
     }
-    for (const [userId, amount] of credits) {
-      tx.update(users.doc(userId), { balance: FieldValue.increment(amount) });
+    if (due.cod && isStaff && !isParty) {
+      const kept = Math.round((parcel.cod * rates.codCharge) / 100);
+      moveMoney(tx, parcel.userId, parcel.cod - kept, "cod", parcel.parcelId);
+      Object.assign(updates, { isCodPaid: true, codCharge: kept });
     }
     saveParcel(tx, parcelRef, parcel, updates);
-    return { settled: credits.size > 0 };
+    return { settled: !!updates.riderPaid || !!updates.isCodPaid };
   });
 
   if (result.refused === "locked") throw refuse("resource-exhausted", "locked", "Too many wrong codes. Staff must confirm.");
@@ -376,7 +403,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
   return { ok: true, status, settled: result.settled };
 });
 
-/** The sender has the parcel back. The sender says so, or staff who handed it over. No money moves. */
+/** The sender has the parcel back. The sender says so, or staff who handed it over. Who gets a paid charge is decided by settleReturn. */
 exports.confirmReturn = onCall(async (request) => {
   const uid = requireMember(request);
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {

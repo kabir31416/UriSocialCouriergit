@@ -16,7 +16,8 @@ The shared backend of `uri-courier-mobile` (Expo) and `uri-courier-admin-web`
 | `functions/kyc.js`, `media.js` | Identity check, and its photos on the cPanel host |
 | `cpanel/` | The photo store for that host. Setup in Bangla: `CPANEL_MEDIA_BN.md` |
 | `functions/parcels.js` | Booking, offers, progress, settlement, tracking |
-| `functions/trips.js`, `chats.js`, `wallet.js` | Trips, chats, withdrawals |
+| `functions/payments.js`, `money.js` | Paying for a parcel; every change of a wallet |
+| `functions/trips.js`, `chats.js`, `wallet.js`, `notify.js` | Trips, chats, withdrawals, phone notifications |
 | `functions/lib.js` | Region (`asia-south1`) and shared checks |
 | `firestore.rules`, `firestore.indexes.json` | What apps may read and write directly |
 | `functions/test/` | Security tests on the emulators |
@@ -36,11 +37,16 @@ Refusals carry a `reason` in the error's details, which the apps translate.
 | `listOpenH2hParcels` | registered user | No contact details; under 48 hours old; latest 100 |
 | `sendOffer({parcelDocId, charge})` | approved identity | Again to change the charge |
 | `rejectOffer`, `acceptDeliveryRequest({parcelDocId, requesterId, charge})` | sender | `charge` must be what the rider asks now |
+| `cancelMatch({parcelDocId})` | sender or rider, before payment | The request opens again |
+| `payForParcel({parcelDocId, method, transactionId?})` | sender | `wallet` pays at once. bKash, Nagad and Rocket need the transaction ID, which an admin checks |
+| `checkPayment({paymentId, received})` | admin, not the payer | What arrived goes to the sender's wallet and the charge is taken from it. 0 means nothing arrived |
+| `settleReturn({parcelDocId, riderShare})` | admin, not part of it | Shares out the charge of a parcel that came back |
+| `saveMoneySettings({numbers, commission, codCharge})` | admin | Where senders pay, and what URI keeps in percent |
 | `editReceiver` | sender while pending, staff until delivered | |
 | `setParcelStatus({parcelDocId, status, hub?})` | staff | Pending, Approved, Canceled. The hub that accepts keeps the booking; a manager accepts for their own |
 | `confirmReturn({parcelDocId})` | sender or staff, not the rider | A parcel on its way back has arrived. No money moves |
 | `assignRider({parcelDocId, name, phone})` | staff | Links an account only if its identity is approved |
-| `confirmDeliveryAndSettle({parcelDocId, status, point?, code?})` | assigned rider or staff | The rider needs `code` to deliver, five tries. Wallets move only when staff who are not the sender or rider confirm |
+| `confirmDeliveryAndSettle({parcelDocId, status, point?, code?})` | assigned rider or staff | The rider needs `code` to deliver, five tries. A paid hand to hand parcel pays the rider at once. COD moves only when staff who are not the sender or rider confirm |
 | `addRoute` | approved identity | |
 | `openChat({parcelDocId, personId?})` | sender, rider, or approved identity on an open parcel | |
 | `getParcelTrackingPublic({parcelId})` | anyone, including anonymous sessions | Status and timeline only |
@@ -74,6 +80,11 @@ different from the old app:
   The server makes it when the parcel is collected and deletes it when the parcel
   arrives, is cancelled or is left at a hub. Only the latest place is kept. The
   sender and admins can read it, and the rider can empty it.
+- `Parcels.payment` (hand to hand): `status` is due, sent, paid or settled, with
+  `amount`, `commission` and `riderGets`, fixed when sender and rider agree.
+- `Payments/{method_transactionId}`: one transfer, so an ID can count only once.
+- `WalletLog`: every change of `users.balance`. The two must always agree.
+- `Settings/money`: numbers and rates.
 - `Parcels.takenBy` is the hub that accepted a booking. Status `Returned` ends a
   parcel that went back.
 - `users.suspended` holds who stopped an account, when and why.
@@ -104,8 +115,8 @@ write there. After that, admins give roles in the admin panel.
 - **SMS**: there is no gateway yet. Phone numbers are not confirmed at sign up,
   and the sender passes the delivery code on. Both need solving before launch:
   anyone can now register someone else's number.
-- **H2H payment**: settling credits the rider's wallet, but nothing charges the
-  sender. Staff must collect that money first.
+- **Payments are checked by hand.** A payment gateway would confirm them by itself.
+  Whether URI may hold this money needs an answer from Bangladesh Bank or a lawyer.
 - **Push notifications** reach Android only. iPhones need an APNs key and a token
   that Firebase accepts. Offers and status changes send none yet.
 - **Maps** come from OpenFreeMap, which is free but promises no uptime. To change
