@@ -1,0 +1,148 @@
+rules_version = '2';
+
+// Replaces the rules the old Android app in app/ relied on. See
+// docs/FIREBASE_BACKEND.md before the first deploy.
+//
+// Rules cannot hide individual fields, so documents holding names, phones or
+// addresses are readable only by the people involved and staff. Everyone else
+// goes through callables in functions/ that return redacted views.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Anonymous sessions exist only so website visitors can call
+    // getParcelTrackingPublic; they get no direct database access.
+    function isMember() {
+      return request.auth != null
+             && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function uid() { return request.auth.uid; }
+    function role() { return request.auth.token.get('role', ''); }
+    function isAdmin() { return isMember() && role() == 'admin'; }
+    /** A parcel that a branch manager works on: at their hub, on its way there, or new and not yet with any hub. */
+    function isAtMyHub(p) {
+      return isMember() && role() == 'branch_manager' && p.hub in [request.auth.token.get('hub', '-'), 'any'];
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    match /users/{userId} {
+      allow get: if isAdmin() || (isMember() && uid() == userId);
+      allow list: if isAdmin();
+      // Accounts are made by the register function: one per phone number and NID.
+      // Name, NID and birth date stay as they were when staff checked them.
+      allow update: if isMember() && uid() == userId
+                    && changed().hasOnly(['address', 'photoUrl', 'fcmToken']);
+    }
+
+    // Identity checks. Photos are on the cPanel host and open only through kycPhotos.
+    match /Kyc/{userId} {
+      allow get: if isAdmin() || (isMember() && uid() == userId);
+      allow list: if isAdmin();
+    }
+
+    // Holds offers and tracking too. Every change goes through a callable.
+    match /Parcels/{parcelId} {
+      allow read: if isAdmin() || isAtMyHub(resource.data)
+                  || (isMember() && (resource.data.userId == uid() || resource.data.riderId == uid()));
+    }
+
+    // Where the rider is. The server opens it when the parcel is collected and
+    // deletes it when the parcel arrives. Only the sender and admins can watch.
+    match /LiveLocations/{parcelId} {
+      function place() { return request.resource.data; }
+      allow read: if isAdmin() || (isMember() && uid() in [resource.data.userId, resource.data.riderId]);
+      allow update: if isMember() && resource.data.riderId == uid()
+                    && changed().hasOnly(['lat', 'lng', 'accuracy', 'at'])
+                    // The rider can also stop sharing, which removes the place.
+                    && ((!('lat' in place()) && !('lng' in place()) && !('at' in place()))
+                        || (place().lat is number && place().lat >= -90 && place().lat <= 90
+                            && place().lng is number && place().lng >= -180 && place().lng <= 180
+                            && place().accuracy is number && place().at == request.time));
+    }
+
+    // The sender passes the code on to the receiver. The rider must not see it.
+    match /DeliveryCodes/{parcelId} {
+      allow read: if isMember() && resource.data.userId == uid();
+    }
+
+    match /Chats/{chatId} {
+      function inChat(c) { return isMember() && uid() in c.members; }
+      function chat() {
+        return get(/databases/$(database)/documents/Chats/$(chatId)).data;
+      }
+      function other() {
+        return resource.data.members[0] == uid() ? resource.data.members[1] : resource.data.members[0];
+      }
+      function changedIn(field) {
+        return request.resource.data[field].diff(resource.data[field]).affectedKeys();
+      }
+
+      // Opened by the openChat function, which knows who may talk to whom.
+      allow read: if inChat(resource.data);
+      allow update: if inChat(resource.data)
+                    && changed().hasOnly(['lastMessage', 'lastSender', 'lastTimestamp', 'unread', 'cleared'])
+                    && changedIn('cleared').hasOnly([uid()])
+                    && (!changed().hasAny(['lastMessage', 'lastSender', 'lastTimestamp'])
+                        || (request.resource.data.lastSender == uid()
+                            && request.resource.data.lastMessage is string
+                            && request.resource.data.lastMessage.size() <= 2000
+                            && request.resource.data.lastTimestamp == request.time
+                            && !exists(/databases/$(database)/documents/Blocked/$(other())/users/$(uid()))));
+
+      match /Messages/{messageId} {
+        allow read: if inChat(chat());
+        allow create: if inChat(chat())
+                      && request.resource.data.keys().hasOnly(['senderId', 'receiverId', 'message', 'timestamp'])
+                      && request.resource.data.message is string
+                      && request.resource.data.message.size() > 0
+                      && request.resource.data.message.size() <= 2000
+                      && request.resource.data.timestamp == request.time
+                      && request.resource.data.senderId == uid()
+                      && request.resource.data.receiverId != uid()
+                      && request.resource.data.receiverId in chat().members
+                      && !exists(/databases/$(database)/documents/Blocked/$(request.resource.data.receiverId)/users/$(uid()));
+      }
+      match /typingStatus/{typingUid} {
+        allow read: if inChat(chat());
+        allow write: if inChat(chat()) && typingUid == uid();
+      }
+    }
+
+    match /Blocked/{blockerUid}/users/{blockedUid} {
+      allow get: if isMember() && uid() in [blockerUid, blockedUid];
+      allow list: if isMember() && uid() == blockerUid;
+      allow create, delete: if isMember() && uid() == blockerUid;
+    }
+
+    match /Reports/{reportId} {
+      allow read: if isAdmin();
+      allow create: if isMember() && request.resource.data.reporterId == uid()
+                    && request.resource.data.keys().hasOnly(
+                         ['reporterId', 'reportedUserId', 'chatId', 'reason', 'timestamp'])
+                    && request.resource.data.reason is string
+                    && request.resource.data.reason.size() <= 100;
+    }
+
+    // Posted by the addRoute function, which checks the rider's identity.
+    match /Routes/{routeId} {
+      allow read: if isMember();
+      allow delete: if isAdmin() || (isMember() && resource.data.userId == uid());
+    }
+
+    match /WithdrawRequests/{requestId} {
+      allow read: if isAdmin() || (isMember() && resource.data.wruserId == uid());
+    }
+
+    // Written only by the functions. What a sender sent to URI, and every change of a wallet.
+    match /Payments/{id} { allow read: if isAdmin() || (isMember() && resource.data.userId == uid()); }
+    match /WalletLog/{id} { allow read: if isAdmin() || (isMember() && resource.data.userId == uid()); }
+    // Where senders pay and what URI keeps.
+    match /Settings/{id} { allow read: if isMember(); }
+
+    match /Points/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /ParcelTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /DeliveryTypes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /districts/{document=**} { allow read: if isMember(); allow write: if isAdmin(); }
+  }
+}

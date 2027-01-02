@@ -13,3 +13,10 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Firebase emulator logs
+*-debug.log
+
+# Written by the first deploy
+functions/.env*
+functions/.secret.local
