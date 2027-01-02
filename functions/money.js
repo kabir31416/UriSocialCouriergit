@@ -7,10 +7,10 @@ const walletLog = db.collection("WalletLog");
 const moneySettings = db.collection("Settings").doc("money");
 const METHODS = ["bKash", "Nagad", "Rocket"];
 
-/** What URI keeps, in percent, and where senders pay. Admins set it in the portal. */
+/** What URI keeps, in percent, and where senders pay. Admins change it in the portal. The app and the portal start from the same rates. */
 async function ratesFor(tx) {
   const saved = (await tx.get(moneySettings)).data() || {};
-  return { commission: 0, codCharge: 1, numbers: {}, ...saved };
+  return { commission: 10, codCharge: 1, numbers: {}, ...saved };
 }
 
 /** Every change of a wallet goes through here, so that the log adds up to the balance. */

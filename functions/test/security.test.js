@@ -339,7 +339,7 @@ test("the rider needs the receiver's code, which only the sender can see", async
 });
 
 test("the recipient's code pays the rider at once, exactly once", async () => {
-  await call("saveMoneySettings", "staff", { commission: 10, codCharge: 1 }, "admin");
+  // URI keeps 10% until an admin sets something else.
   const id = await paidH2h();
   assert.deepEqual((await read(`Parcels/${id}`)).payment.riderGets, 225);
   const deliver = { parcelDocId: id, status: "Delivered", code: await deliveryCode(id) };
