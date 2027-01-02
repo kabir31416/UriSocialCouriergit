@@ -55,7 +55,7 @@ npx firebase-tools@14 deploy --project projecturi-00360
 ```
 
 - `WEB_API_KEY` চাইলে ক অংশের ৪ নম্বর ধাপের `apiKey` দিন।
-- `MEDIA_URL` চাইলে দিন `https://আপনার-ডোমেইন/media/index.php`।
+- `MEDIA_URL` চাইলে দিন `https://uri.com.bd/media/index.php`।
 - `sendChatNotification(us-central1)` মুছবে কি না জিজ্ঞেস করলে `y` দিন। ওটা পুরোনো অ্যাপের, নতুনটা
   Mumbai-তে বসবে। অন্য কোনো নাম দেখালে `N` দিয়ে আগে জানান।
 - পুরোনো build কত দিন রাখবে জিজ্ঞেস করলে Enter চাপুন।

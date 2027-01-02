@@ -33,7 +33,7 @@ node functions/tools/keys.js
         └── index.php
 ```
 
-**ঠিক হলো কি না:** ব্রাউজারে `https://আপনার-ডোমেইন/media/index.php` খুলুন।
+**ঠিক হলো কি না:** ব্রাউজারে `https://uri.com.bd/media/index.php` খুলুন।
 
 | যা দেখবেন | মানে |
 |---|---|
@@ -54,7 +54,7 @@ npx firebase-tools@14 functions:secrets:set PHOTO_KEY --project projecturi-00360
 জিজ্ঞেস করলে চাবি পেস্ট করে Enter দিন। লেখার সময় পর্দায় কিছু দেখা যাবে না, এটাই স্বাভাবিক।
 
 এরপর `firebase deploy` চালালে `MEDIA_URL` চাইবে। সেখানে দিন
-`https://আপনার-ডোমেইন/media/index.php`।
+`https://uri.com.bd/media/index.php`।
 
 ## মনে রাখুন
 
