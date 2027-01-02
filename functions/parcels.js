@@ -2,7 +2,7 @@ const { randomInt } = require("node:crypto");
 const { FieldPath, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const {
-  db, users, parcels, identities, lives, STAFF, refuse, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
+  db, users, parcels, identities, lives, STAFF, refuse, CLOSED, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
   requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
 } = require("./lib");
 
@@ -25,7 +25,7 @@ const owes = (p) => ({
 
 /** True while URI staff have something to do. Their work list is a query on this field. */
 function needsStaff(p) {
-  if (p.status === "Canceled") return false;
+  if (["Canceled", "Returned"].includes(p.status)) return false;
   // A hand to hand parcel waits for its sender to choose a rider.
   if (p.status === "Pending") return p.parcelCat === "Official";
   return p.status !== "Delivered" || owes(p).cod || owes(p).rider;
@@ -228,26 +228,32 @@ exports.editReceiver = onCall(async (request) => {
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
     if (!isStaff && p.userId !== uid) throw new HttpsError("permission-denied", "Only the sender can do this.");
     if (p.userId !== uid) requireDesk(request, p);
-    const open = isStaff ? !["Delivered", "Canceled"].includes(p.status) : p.status === "Pending";
+    const open = isStaff ? !CLOSED.includes(p.status) : p.status === "Pending";
     if (!open) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     return updates;
   });
   return { ok: true };
 });
 
-/** Approve, cancel or reopen. Progress goes through confirmDeliveryAndSettle. */
+/** Accept, cancel or reopen. Progress goes through confirmDeliveryAndSettle. */
 exports.setParcelStatus = onCall(async (request) => {
-  requireRole(request, STAFF);
+  const uid = requireRole(request, STAFF);
   const { status } = request.data || {};
   if (!["Pending", "Approved", "Canceled"].includes(status)) {
     throw new HttpsError("invalid-argument", "status must be Pending, Approved or Canceled.");
   }
+  // The hub that accepts a booking collects it. A manager accepts for their own.
+  const hub = request.auth.token.hub || optionalText(request.data, "hub", 100);
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
     requireDesk(request, p);
-    if (p.status === "Delivered") throw new HttpsError("failed-precondition", "Parcel is already delivered.");
-    // A hand to hand parcel that is pending again needs a new rider.
-    const reopens = status === "Pending" && p.parcelCat === "H2h";
-    return { status, ...(reopens && { riderId: null, riderName: "", riderMobile: "" }) };
+    if (["Delivered", "Returned"].includes(p.status) || p.status === status) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
+    const h2h = p.parcelCat === "H2h";
+    return {
+      status, history: event({ Pending: "Reopened", Approved: "Approved", Canceled: "Canceled" }[status], uid),
+      ...(status === "Approved" && !h2h && hub && { takenBy: hub }),
+      // Waiting for a hub or a rider again, like a new one.
+      ...(status === "Pending" && (h2h ? { riderId: null, riderName: "", riderMobile: "" } : { takenBy: null })),
+    };
   });
   return { ok: true };
 });
@@ -261,7 +267,7 @@ exports.assignRider = onCall(async (request) => {
   const linked = account && isApproved(await identities.doc(account.id).get()) ? account.id : null;
   await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
     requireDesk(request, p);
-    if (["Delivered", "Canceled"].includes(p.status)) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
+    if (CLOSED.includes(p.status)) throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
     if (linked && linked === p.userId) throw new HttpsError("failed-precondition", "The sender cannot be the rider.");
     return {
       riderId: linked, riderName, riderMobile, history: event("Rider Assigned", uid),
@@ -319,7 +325,7 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
       throw new HttpsError("permission-denied", "Not authorized to update this parcel.");
     }
     if (parcel.riderId !== uid) requireOwnDesk(request, parcel, status, place);
-    if (["Pending", "Canceled"].includes(parcel.status)) {
+    if (["Pending", "Canceled", "Returned"].includes(parcel.status)) {
       throw new HttpsError("failed-precondition", `Parcel is ${parcel.status}.`);
     }
     if (parcel.status === "Delivered" && status !== "Delivered") {
@@ -368,6 +374,20 @@ exports.confirmDeliveryAndSettle = onCall(async (request) => {
   if (result.refused === "locked") throw refuse("resource-exhausted", "locked", "Too many wrong codes. Staff must confirm.");
   if (result.refused) throw refuse("permission-denied", "code", "Wrong delivery code.");
   return { ok: true, status, settled: result.settled };
+});
+
+/** The sender has the parcel back. The sender says so, or staff who handed it over. No money moves. */
+exports.confirmReturn = onCall(async (request) => {
+  const uid = requireMember(request);
+  await changeParcel(requireId(request.data, "parcelDocId"), (p) => {
+    if (p.userId !== uid) {
+      if (!STAFF.includes(request.auth.token.role) || p.riderId === uid) throw new HttpsError("permission-denied", "Only the sender or staff can do this.");
+      requireDesk(request, p);
+    }
+    if (p.status !== "Return To") throw new HttpsError("failed-precondition", `Parcel is ${p.status}.`);
+    return { status: "Returned", history: event("Returned", uid) };
+  });
+  return { ok: true };
 });
 
 // Open to anonymous sessions and parcel IDs are only six digits, so assume

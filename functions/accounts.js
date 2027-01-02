@@ -79,8 +79,9 @@ exports.emailForPhone = onCall(async ({ data }) => {
   if (response.ok) return { email };
 
   const reason = (await response.json().catch(() => null))?.error?.message ?? "";
+  if (reason.startsWith("USER_DISABLED")) throw refuse("permission-denied", "suspended", "This account is suspended.");
   if (reason.startsWith("TOO_MANY_ATTEMPTS")) throw refuse("resource-exhausted", "tries", "Too many attempts.");
-  if (/^(INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND|USER_DISABLED)/.test(reason)) throw wrong();
+  if (/^(INVALID_LOGIN_CREDENTIALS|INVALID_PASSWORD|EMAIL_NOT_FOUND)/.test(reason)) throw wrong();
   // Most likely WEB_API_KEY is wrong. Never log the phone number or password.
   console.error("Password check failed:", response.status, reason);
   throw new HttpsError("internal", "Could not check the password.");
@@ -118,4 +119,34 @@ exports.approveUser = onCall(async (request) => {
   const targetUid = requireId(request.data, "targetUid");
   await users.doc(targetUid).update({ status: "active", approvedBy: uid, approvedAt: FieldValue.serverTimestamp() });
   return { ok: true, targetUid, status: "active" };
+});
+
+/** Stops someone who misuses the service. They are logged out within an hour at most, and cannot log in until an admin allows it. */
+exports.setSuspended = onCall(async (request) => {
+  const uid = requireRole(request, ["admin"]);
+  const targetUid = requireId(request.data, "targetUid");
+  const { suspended } = request.data;
+  if (typeof suspended !== "boolean") throw new HttpsError("invalid-argument", "suspended must be true or false.");
+  if (targetUid === uid) throw new HttpsError("permission-denied", "You cannot suspend yourself.");
+  const reason = suspended && requireText(request.data, "reason", 300);
+  await auth.updateUser(targetUid, { disabled: suspended });
+  if (suspended) await auth.revokeRefreshTokens(targetUid);
+  await users.doc(targetUid).update(suspended
+    ? { suspended: { by: uid, at: FieldValue.serverTimestamp(), reason } }
+    : { suspended: FieldValue.delete() });
+  return { ok: true };
+});
+
+/** Notes what was done about a report from a chat. */
+exports.closeReport = onCall(async (request) => {
+  const uid = requireRole(request, ["admin"]);
+  const ref = db.collection("Reports").doc(requireId(request.data, "reportId"));
+  const note = requireText(request.data, "note", 500);
+  await db.runTransaction(async (tx) => {
+    const report = await tx.get(ref);
+    if (!report.exists) throw new HttpsError("not-found", "Report not found.");
+    if (report.data().closedAt) throw refuse("failed-precondition", "decided", "Already closed.");
+    tx.update(ref, { note, closedBy: uid, closedAt: FieldValue.serverTimestamp() });
+  });
+  return { ok: true };
 });

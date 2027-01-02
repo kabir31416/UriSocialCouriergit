@@ -86,10 +86,13 @@ function requireApproved(identity) {
   if (!isApproved(identity)) throw refuse("failed-precondition", "kyc", "Identity not approved.");
 }
 
-/** Every hub sees a new hub delivery until one collects it. */
+/** Every hub sees a new hub delivery until one takes it. */
 const ANY_HUB = "any";
-/** The hub that has the parcel or that it was sent to. Places read "From Dhaka Hub", "Dhaka Hub" or "At Dhaka Hub". */
-const hubOf = (p) => (p.currentLocation || "").replace(/^(From|At) /, "") || (p.parcelCat === "Official" ? ANY_HUB : null);
+/** The hub that has the parcel, that it was sent to, or that accepted the booking. Places read "From Dhaka Hub", "Dhaka Hub" or "At Dhaka Hub". */
+const hubOf = (p) => (p.currentLocation || "").replace(/^(From|At) /, "") || p.takenBy || (p.parcelCat === "Official" ? ANY_HUB : null);
+
+/** Finished for good: nothing about it can change any more, except that staff reopen a cancelled one. */
+const CLOSED = ["Delivered", "Returned", "Canceled"];
 
 /** Admins work on every parcel, branch managers on those of their own hub. The rules say the same. */
 function requireDesk(request, p) {
@@ -102,6 +105,6 @@ function requireDesk(request, p) {
 const isOpen = (p) => p.parcelCat === "H2h" && p.status === "Pending" && !p.riderId;
 
 module.exports = {
-  db, auth, users, parcels, identities, lives, STAFF, refuse, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
+  db, auth, users, parcels, identities, lives, STAFF, refuse, CLOSED, hubOf, requireDesk, requireSignedIn, requireMember, requireRole,
   requireText, optionalText, requireId, requireMobile, requireAmount, firstName, isApproved, requireApproved, isOpen,
 };

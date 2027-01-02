@@ -37,7 +37,8 @@ Refusals carry a `reason` in the error's details, which the apps translate.
 | `sendOffer({parcelDocId, charge})` | approved identity | Again to change the charge |
 | `rejectOffer`, `acceptDeliveryRequest({parcelDocId, requesterId, charge})` | sender | `charge` must be what the rider asks now |
 | `editReceiver` | sender while pending, staff until delivered | |
-| `setParcelStatus` | staff | Pending, Approved, Canceled |
+| `setParcelStatus({parcelDocId, status, hub?})` | staff | Pending, Approved, Canceled. The hub that accepts keeps the booking; a manager accepts for their own |
+| `confirmReturn({parcelDocId})` | sender or staff, not the rider | A parcel on its way back has arrived. No money moves |
 | `assignRider({parcelDocId, name, phone})` | staff | Links an account only if its identity is approved |
 | `confirmDeliveryAndSettle({parcelDocId, status, point?, code?})` | assigned rider or staff | The rider needs `code` to deliver, five tries. Wallets move only when staff who are not the sender or rider confirm |
 | `addRoute` | approved identity | |
@@ -47,6 +48,8 @@ Refusals carry a `reason` in the error's details, which the apps translate.
 | `requestWithdrawal`, `decideWithdrawal({requestId, decision})` | user; admin, not the requester | The amount is held until decided |
 | `markWithdrawalPaid({requestId, transactionId})` | admin, not the requester | After sending the money by hand. A transaction ID counts once |
 | `setUserRole({targetUid, role, pointId?})`, `approveUser` | admin | A branch manager needs `pointId`, the hub |
+| `setSuspended({targetUid, suspended, reason?})` | admin, not oneself | Stops the login of an account or allows it again |
+| `closeReport({reportId, note})` | admin | Notes what was done about a report from a chat |
 | `sendChatNotification` | runs by itself | For each chat message, to `users.fcmToken` of the receiver |
 
 The apps write only these directly: messages and read marks, blocks, reports,
@@ -65,12 +68,15 @@ different from the old app:
 - `Parcels.parcelValue` was `ParcelValue`.
 - `DeliveryCodes/{parcel}`: the receiver's code, readable only by the sender.
 - `Parcels.hub` is the hub that has the parcel or that it was sent to, `any` for a
-  hub delivery that no hub has taken yet, and null for a hand to hand parcel
+  hub delivery that no hub has accepted yet, and null for a hand to hand parcel
   between people.
 - `LiveLocations/{parcel}`: where the rider is now: `lat`, `lng`, `accuracy`, `at`.
   The server makes it when the parcel is collected and deletes it when the parcel
   arrives, is cancelled or is left at a hub. Only the latest place is kept. The
   sender and admins can read it, and the rider can empty it.
+- `Parcels.takenBy` is the hub that accepted a booking. Status `Returned` ends a
+  parcel that went back.
+- `users.suspended` holds who stopped an account, when and why.
 - `WithdrawRequests.paid` is false from the approval until someone has sent the
   money and entered `transactionId`.
 - `Kyc/{uid}`, `KycViews`: identity checks and who looked at them.

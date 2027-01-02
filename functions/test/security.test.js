@@ -411,6 +411,65 @@ test("a branch manager works only on parcels of their own hub", async () => {
   await assertFails(updateDoc(doc(as("staff", "admin"), "users/sender"), { pointId: "Dhaka Hub" }));
 });
 
+test("a hub that accepts a booking keeps it, and every decision is in the history", async () => {
+  const [dhaka, khulna] = [manager("Dhaka Hub"), manager("Khulna Hub")];
+  const { id } = await call("createParcel", "sender", official);
+  const set = (status, role, more) => call("setParcelStatus", "staff", { parcelDocId: id, status, ...more }, role);
+  // A manager cannot accept for another hub.
+  await set("Approved", dhaka, { hub: "Khulna Hub" });
+  assert.equal((await read(`Parcels/${id}`)).hub, "Dhaka Hub");
+  await denied(set("Canceled", khulna), "permission-denied", "hub");
+  await denied(set("Approved", dhaka), "failed-precondition");
+  await set("Canceled", dhaka);
+  await set("Pending", dhaka);
+  assert.equal((await read(`Parcels/${id}`)).hub, "any");
+  await set("Approved", "admin", { hub: "Khulna Hub" });
+  const p = await read(`Parcels/${id}`);
+  assert.equal(p.hub, "Khulna Hub");
+  assert.deepEqual(p.history.map((h) => [h.location, h.by]), [["Approved", "staff"], ["Canceled", "staff"], ["Reopened", "staff"], ["Approved", "staff"]]);
+});
+
+test("a parcel that came back is closed by its sender or staff, without money", async () => {
+  const id = await acceptedH2h();
+  const back = (uid, role) => call("confirmReturn", uid, { parcelDocId: id }, role);
+  await denied(back("sender"), "failed-precondition");
+  await call("confirmDeliveryAndSettle", "rider", { parcelDocId: id, status: "Picked Up" });
+  await call("confirmDeliveryAndSettle", "rider", { parcelDocId: id, status: "Return To" });
+  for (const [uid, role] of [["rider"], ["other"], ["rider", "admin"]]) await denied(back(uid, role), "permission-denied");
+  await denied(back("staff", manager("Dhaka Hub")), "permission-denied", "hub");
+  await back("sender");
+  const p = await read(`Parcels/${id}`);
+  assert.deepEqual([p.status, p.forStaff, p.riderPaid, await balance("rider")], ["Returned", false, false, 0]);
+  assert.equal(await read(`LiveLocations/${id}`), undefined);
+  for (const status of ["Delivered", "Picked Up"]) await denied(call("confirmDeliveryAndSettle", "staff", { parcelDocId: id, status }, "admin"), "failed-precondition");
+  await denied(call("setParcelStatus", "staff", { parcelDocId: id, status: "Pending" }, "admin"), "failed-precondition");
+});
+
+test("admins stop an account and close reports", async () => {
+  await call("register", null, person);
+  const { uid } = await adminAuth.getUserByEmail(person.email);
+  const stop = (data, role = "admin", by = "staff") => call("setSuspended", by, { targetUid: uid, suspended: true, reason: "Fraud", ...data }, role);
+  await denied(stop({}, manager("Dhaka Hub")), "permission-denied");
+  await denied(stop({ targetUid: "staff" }), "permission-denied");
+  await denied(stop({ reason: "" }), "invalid-argument");
+  assert.equal((await adminAuth.getUser(uid)).disabled, false);
+  await stop({});
+  assert.equal((await adminAuth.getUser(uid)).disabled, true);
+  assert.equal((await read(`users/${uid}`)).suspended.reason, "Fraud");
+  await assertFails(updateDoc(doc(as(uid), `users/${uid}`), { suspended: deleteField() }));
+  await denied(call("emailForPhone", null, { phone: person.phone, password: person.password }), "permission-denied", "suspended");
+  await stop({ suspended: false });
+  assert.deepEqual(await call("emailForPhone", null, { phone: person.phone, password: person.password }), { email: "rumana@example.com" });
+  assert.equal((await read(`users/${uid}`)).suspended, undefined);
+
+  await assertSucceeds(setDoc(doc(as("sender"), "Reports/r1"), { reporterId: "sender", reportedUserId: "rider", chatId: "c", reason: "Money", timestamp: serverTimestamp() }));
+  await assertFails(updateDoc(doc(as("staff", "admin"), "Reports/r1"), { note: "x" }));
+  await denied(call("closeReport", "staff", { reportId: "r1", note: "x" }, manager("Dhaka Hub")), "permission-denied");
+  await call("closeReport", "staff", { reportId: "r1", note: "Called both" }, "admin");
+  await denied(call("closeReport", "staff", { reportId: "r1", note: "again" }, "admin"), "failed-precondition", "decided");
+  assert.equal((await read("Reports/r1")).closedBy, "staff");
+});
+
 test("the rider's place is shown only on the way, and only to the sender", async () => {
   const id = await acceptedH2h();
   const at = `LiveLocations/${id}`;
