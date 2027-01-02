@@ -14,7 +14,7 @@ const {
 process.env.GCLOUD_PROJECT = "demo-uri";
 process.env.FIREBASE_CONFIG = JSON.stringify({ projectId: "demo-uri" });
 process.env.WEB_API_KEY = "demo";
-process.env.MEDIA_URL = "http://127.0.0.1:8099/media";
+process.env.MEDIA_URL = "http://127.0.0.1:8099/media/index.php";
 process.env.MEDIA_KEY = "m".repeat(64);
 process.env.PHOTO_KEY = "p".repeat(64);
 const fns = require("../index.js");

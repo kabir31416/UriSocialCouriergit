@@ -13,11 +13,12 @@ The shared backend of `uri-courier-mobile` (Expo) and `uri-courier-admin-web`
 | File | Contents |
 |---|---|
 | `functions/accounts.js` | Sign up, login by phone number, roles |
-| `functions/kyc.js` | Identity check and its photos |
+| `functions/kyc.js`, `media.js` | Identity check, and its photos on the cPanel host |
+| `cpanel/` | The photo store for that host. Setup in Bangla: `CPANEL_MEDIA_BN.md` |
 | `functions/parcels.js` | Booking, offers, progress, settlement, tracking |
 | `functions/trips.js`, `chats.js`, `wallet.js` | Trips, chats, withdrawals |
 | `functions/lib.js` | Region (`asia-south1`) and shared checks |
-| `firestore.rules`, `storage.rules`, `firestore.indexes.json` | What apps may read and write directly |
+| `firestore.rules`, `firestore.indexes.json` | What apps may read and write directly |
 | `functions/test/` | Security tests on the emulators |
 
 ## Functions
@@ -29,8 +30,8 @@ Refusals carry a `reason` in the error's details, which the apps translate.
 | `register` | anyone | One account for each email, phone number and NID |
 | `emailForPhone({phone, password})` | anyone | The email of a phone number, only with the right password |
 | `startKyc`, `submitKyc` | registered user | The server picks the code for the selfie. Photos are JPEG in base64, up to 4 MB each |
-| `kycPhotos({targetUid})` | staff, not oneself | Every call is recorded in `KycViews` |
-| `reviewKyc({targetUid, reason?})` | staff, not oneself | Without a reason the person is approved |
+| `kycPhotos({targetUid})` | admin, not oneself | Every call is recorded in `KycViews` |
+| `reviewKyc({targetUid, reason?})` | admin, not oneself | Without a reason the person is approved |
 | `createParcel` | registered user | Allocates the number, sets the regular charge (100), makes the delivery code |
 | `listOpenH2hParcels` | registered user | No contact details; under 48 hours old; latest 100 |
 | `sendOffer({parcelDocId, charge})` | approved identity | Again to change the charge |
@@ -42,11 +43,15 @@ Refusals carry a `reason` in the error's details, which the apps translate.
 | `addRoute` | approved identity | |
 | `openChat({parcelDocId, personId?})` | sender, rider, or approved identity on an open parcel | |
 | `getParcelTrackingPublic({parcelId})` | anyone, including anonymous sessions | Status and timeline only |
-| `requestWithdrawal`, `decideWithdrawal({requestId, decision})` | user; staff, not the requester | The amount is held until decided |
-| `setUserRole`, `approveUser` | admin; staff | |
+| `findParcel({parcelId})` | staff | Where a parcel is, for one that reached the wrong hub |
+| `requestWithdrawal`, `decideWithdrawal({requestId, decision})` | user; admin, not the requester | The amount is held until decided |
+| `markWithdrawalPaid({requestId, transactionId})` | admin, not the requester | After sending the money by hand. A transaction ID counts once |
+| `setUserRole({targetUid, role, pointId?})`, `approveUser` | admin | A branch manager needs `pointId`, the hub |
+| `sendChatNotification` | runs by itself | For each chat message, to `users.fcmToken` of the receiver |
 
 The apps write only these directly: messages and read marks, blocks, reports,
-deleting one's own trip.
+deleting one's own trip, the phone's address for notifications, and the place of
+a rider who carries a parcel.
 
 ## Data
 
@@ -59,6 +64,15 @@ different from the old app:
 - `Parcels.forStaff` is true while staff have something to do.
 - `Parcels.parcelValue` was `ParcelValue`.
 - `DeliveryCodes/{parcel}`: the receiver's code, readable only by the sender.
+- `Parcels.hub` is the hub that has the parcel or that it was sent to, `any` for a
+  hub delivery that no hub has taken yet, and null for a hand to hand parcel
+  between people.
+- `LiveLocations/{parcel}`: where the rider is now: `lat`, `lng`, `accuracy`, `at`.
+  The server makes it when the parcel is collected and deletes it when the parcel
+  arrives, is cancelled or is left at a hub. Only the latest place is kept. The
+  sender and admins can read it, and the rider can empty it.
+- `WithdrawRequests.paid` is false from the approval until someone has sent the
+  money and entered `transactionId`.
 - `Kyc/{uid}`, `KycViews`: identity checks and who looked at them.
 - `Chats` have `members`, `names`, `unread` and `cleared` maps. "Delete chat"
   hides it from one person instead of deleting it for both.
@@ -67,8 +81,13 @@ different from the old app:
 ## Roles
 
 Roles are custom claims in the login token (`admin`, `branch_manager`, `rider`).
-`users.role` is a copy for lists; the rules never trust it. `rider` gives no
+A branch manager also has `hub`. `users.role` and `users.pointId` are copies for
+lists; the rules never trust them. `rider` gives no
 extra rights: anyone with an approved identity can carry.
+
+Admins see and change everything. Branch managers read and change only parcels
+whose `hub` is theirs or `any`. Accounts, identity checks, withdrawals and reports
+are for admins. A new role reaches an open login within an hour at most.
 
 The first admin: in the Firebase Console, add a document to the `Admins`
 collection with the person's UID (Authentication > Users) as its ID. No app can
@@ -81,8 +100,11 @@ write there. After that, admins give roles in the admin panel.
   anyone can now register someone else's number.
 - **H2H payment**: settling credits the rider's wallet, but nothing charges the
   sender. Staff must collect that money first.
-- **Push notifications**: `sendChatNotification` is ready, but the new app does
-  not register for them yet.
+- **Push notifications** reach Android only. iPhones need an APNs key and a token
+  that Firebase accepts. Offers and status changes send none yet.
+- **Maps** come from OpenFreeMap, which is free but promises no uptime. To change
+  it, edit `STYLE` in `src/components/map-page.ts` of the app and in
+  `src/components/portal/live-map.tsx` of the admin panel.
 - **Abuse**: turn on App Check before launch. `register` and `emailForPhone`
   are open to anyone.
 - **Photos** are kept until a new form replaces them. How long to keep them
@@ -98,9 +120,13 @@ write there. After that, admins give roles in the admin panel.
 ```bash
 npm install -g firebase-tools@14   # needs Java 11 or newer
 cd functions && npm install
-npm test        # rules and functions on the emulators
+npm test        # rules and functions on the emulators. Needs PHP for the photo store
 npm run serve   # emulators for the apps, project demo-uri
 ```
+
+For identity photos on the emulators, put any `MEDIA_KEY` and `PHOTO_KEY` in
+`functions/.secret.local`, `MEDIA_URL` in `functions/.env.demo-uri`, and run
+`cpanel/media` with `php -S`. See `startMedia` in the tests for the folders.
 
 The emulators do not check indexes, so a missing one shows up only on a real
 project, as `failed-precondition` in the app's log.

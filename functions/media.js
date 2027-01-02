@@ -6,7 +6,7 @@ const { HttpsError } = require("firebase-functions/v2/https");
  * Photos are kept on the cPanel host (cpanel/media). They are encrypted here
  * first, so whoever gets into that host still cannot look at anyone's NID card.
  */
-const mediaUrl = defineString("MEDIA_URL", { description: "Address of the media folder on cPanel, such as https://media.example.com/" });
+const mediaUrl = defineString("MEDIA_URL", { description: "Address of the photo store on cPanel, such as https://example.com/media/index.php" });
 /** Signs requests. cPanel has it too. */
 const mediaKey = defineSecret("MEDIA_KEY");
 /** Encrypts photos. Only these functions have it. */
@@ -38,7 +38,7 @@ async function send(action, path, body = Buffer.alloc(0)) {
   const sign = createHmac("sha256", mediaKey.value()).update([action, path, time, hash].join("\n")).digest("hex");
   let response;
   try {
-    response = await fetch(mediaUrl.value().replace(/\/*$/, "/"), {
+    response = await fetch(mediaUrl.value(), {
       method: "POST", body, signal: AbortSignal.timeout(20_000), redirect: "error",
       headers: { "Content-Type": "application/octet-stream", "X-Uri-Action": action, "X-Uri-Path": path, "X-Uri-Time": time, "X-Uri-Sign": sign },
     });
